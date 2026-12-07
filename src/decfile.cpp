@@ -6,12 +6,77 @@
 #include <algorithm>
 #include <iostream>
 
+#ifdef _WIN32
+#include <io.h>
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace dec {
 
     static constexpr uint32_t kDefaultIterations = 100000;
     static constexpr size_t   kSaltLen = 16;
+
+    // 把文件内容真正刷到磁盘。
+    // 关键：std::ofstream::flush()/close() 只把用户态缓冲交给内核，close(2) 也不保证落盘。
+    // 如果紧接着 rename() 改名，而数据还在页缓存里，进程异常退出或系统掉电时
+    // 就会出现「文件名已就位、内容却是半截」的状态——MAC 校验失败正是这个症状。
+    // 因此必须在 close 之后、rename 之前显式 fsync。
+    static bool syncToDisk(const fs::path& p) {
+#ifdef _WIN32
+        HANDLE h = CreateFileW(p.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+                               FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        BOOL ok = FlushFileBuffers(h);
+        CloseHandle(h);
+        return ok != 0;
+#else
+        int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return false;
+        // fsync 失败（例如某些网络/伪文件系统不支持）不应让整个操作失败，
+        // 但要如实返回 false 由调用方决定是否重试或忽略。
+        bool ok = (::fsync(fd) == 0);
+        ::close(fd);
+        return ok;
+#endif
+    }
+
+    // fsync 所在目录，让 rename 产生的目录项变更也落盘。
+    static void syncParentDir(const fs::path& p) {
+#ifndef _WIN32
+        fs::path dir = p.parent_path();
+        if (dir.empty()) dir = ".";
+        int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0) return;
+        ::fsync(fd);
+        ::close(fd);
+#else
+        (void)p;
+#endif
+    }
+
+    // 安全替换：先把 tmp 刷盘，再 rename，最后刷目录项。
+    // 返回 false 表示最终改名失败。
+    static bool durableRename(const fs::path& tmp, const fs::path& dst, std::error_code& ec) {
+        if (!syncToDisk(tmp)) {
+            // 刷盘失败：宁可报错也不要发布可能不完整的文件
+            ec = std::make_error_code(std::errc::io_error);
+            return false;
+        }
+        fs::rename(tmp, dst, ec);
+        if (ec) {
+            std::error_code e2;
+            fs::remove(dst, e2);
+            fs::rename(tmp, dst, ec);
+        }
+        if (!ec) syncParentDir(dst);
+        return !ec;
+    }
 
     const char* decErrorText(DecError e) {
         switch (e) {
@@ -353,11 +418,11 @@ namespace dec {
         if (!out) { out.close(); fs::remove(tmp); err = tr("写入失败", "Write failed"); return false; }
         out.close();
 
-        fs::rename(tmp, dst, ec);
-        if (ec) {
-            fs::remove(dst, ec);
-            fs::rename(tmp, dst, ec);
-            if (ec) { fs::remove(tmp); err = tr("无法写入目标文件: ", "Cannot write target file: ") + ec.message(); return false; }
+        // 刷盘后再改名，避免出现「文件名就位、内容半截」的损坏文件
+        if (!durableRename(tmp, dst, ec)) {
+            fs::remove(tmp);
+            err = tr("无法写入目标文件（刷盘失败）: ", "Cannot write target file (fsync failed): ") + ec.message();
+            return false;
         }
         return true;
                      }
@@ -446,11 +511,9 @@ namespace dec {
                          out.close();
 
                          std::error_code ec;
-                         fs::rename(tmp, dst, ec);
-                         if (ec) {
-                             fs::remove(dst, ec);
-                             fs::rename(tmp, dst, ec);
-                             if (ec) { fs::remove(tmp); return DecError::IoError; }
+                         if (!durableRename(tmp, dst, ec)) {
+                             fs::remove(tmp);
+                             return DecError::IoError;
                          }
                          return DecError::Ok;
                                           }
@@ -523,11 +586,10 @@ namespace dec {
                                               if (!ok) { fs::remove(tmp); err = tr("写入失败", "Write failed"); return false; }
 
                                               std::error_code ec;
-                                              fs::rename(tmp, p, ec);
-                                              if (ec) {
-                                                  fs::remove(p, ec);
-                                                  fs::rename(tmp, p, ec);
-                                                  if (ec) { fs::remove(tmp); err = tr("无法替换原文件", "Cannot replace original file"); return false; }
+                                              if (!durableRename(tmp, p, ec)) {
+                                                  fs::remove(tmp);
+                                                  err = tr("无法替换原文件（刷盘失败）", "Cannot replace original file (fsync failed)");
+                                                  return false;
                                               }
                                               return true;
                                                              }

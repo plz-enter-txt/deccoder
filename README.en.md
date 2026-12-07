@@ -1,4 +1,4 @@
-# deccoder v2.2.6
+# deccoder v2.2.7
 
 [中文文档](README.md) | English
 
@@ -18,6 +18,7 @@ against tampering.
 - **Readable metadata**: `-R` shows remarks, source IP, original filename and timestamp without touching the body.
 - **Real public IP**: at encryption time the tool asks the system `curl` for your public IP and records it in the header. Offline, it silently falls back to the LAN address and never blocks the operation.
 - **Fast header rewrite**: `-M` rewrites only the encrypted header, keeps the ciphertext untouched, and recomputes the whole-file MAC — seconds even on large files.
+- **Durable writes**: every write is "write → fsync → rename → fsync directory", so a killed process or power loss never leaves a file with the final name but incomplete contents.
 - **No third-party dependencies**: SHA-256, ChaCha20, HMAC-SHA256, Base64 and a JSON parser are all built in. No OpenSSL, no external libraries.
 - **Cross-platform**: builds on Linux, macOS and Windows with nothing but a C++17 compiler.
 
