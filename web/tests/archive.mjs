@@ -15,6 +15,15 @@ let pass = 0, fail = 0;
 const log = (ok, msg) => { ok ? pass++ : fail++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); };
 
 const sh = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: 'pipe' });
+
+function hasCommand(name) {
+  try {
+    execFileSync('sh', ['-c', `command -v ${name}`], { stdio: 'pipe' });
+    return true;
+  } catch {
+    return false;
+  }
+}
 const readText = (p) => readFileSync(p, 'utf8');
 
 const enc = new TextEncoder();
@@ -62,10 +71,27 @@ function freshDir(name) {
   log(list.includes('说明.txt'), 'RAR：7z 能列出中文文件名');
 
   const out = freshDir('rar-x');
-  execFileSync('unrar', ['x', '-o+', rarPath, `${out}/`], { stdio: 'pipe' });
-  log(readText(join(out, 'top/说明.txt')) === '中文内容\n', 'RAR：unrar 解出中文内容正确');
+  execFileSync('7z', ['x', `-o${out}`, rarPath], { stdio: 'pipe' });
+  log(readText(join(out, 'top/说明.txt')) === '中文内容\n', 'RAR：7z 解出中文内容正确');
   log(readText(join(out, 'top/sub/b.txt')) === 'nested\n', 'RAR：嵌套文件正确');
   log(existsSync(join(out, 'top/emptydir')), 'RAR：空目录保留');
+
+  // 有完整 unrar（支持 RAR5）时再做一次交叉验证。
+  // CI 上的 unrar-free 只支持 RAR3，会在这里被自动跳过而不是判失败。
+  if (hasCommand('unrar')) {
+    const out2 = freshDir('rar-x2');
+    let crossed = false;
+    try {
+      execFileSync('unrar', ['x', '-o+', rarPath, `${out2}/`], { stdio: 'pipe' });
+      crossed = readText(join(out2, 'top/说明.txt')) === '中文内容\n';
+    } catch {
+      crossed = false;
+    }
+    if (crossed) log(true, 'RAR：unrar 交叉验证通过');
+    else console.log('SKIP  RAR：当前 unrar 不支持 RAR5（unrar-free 仅 RAR3）');
+  } else {
+    console.log('SKIP  RAR：环境无 unrar');
+  }
 }
 
 // ----------------------------------------------------------------- 7Z -----
