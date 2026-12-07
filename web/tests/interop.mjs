@@ -2,9 +2,15 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import { readHeader, decryptBody, encryptBytes, unpackArchive, sha256 } from '../dec-core.js';
 
-const BIN = process.argv[2] || '../../build/deccoder';
+// 二进制路径按调用者的当前工作目录解析，本地与 CI 都能work
+const BIN = resolve(process.argv[2] || '../build/deccoder');
+if (!existsSync(BIN)) {
+  console.error(`找不到 C++ 参考二进制: ${BIN}`);
+  process.exit(1);
+}
 const W = process.argv[3] || '/tmp/dec-interop';
 if (!existsSync(W)) mkdirSync(W, { recursive: true });
 
