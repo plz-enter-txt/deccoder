@@ -197,8 +197,8 @@ static std::string readLine(const std::string &prompt, bool hide = false)
     return buf;
 }
 
-static const char *kVersion = "2.2.7";
-static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source);
+static const char *kVersion = "2.2.8";
+static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath = "");
 static int doWizard();
 
 // ---------------- 进度条 ----------------
@@ -344,6 +344,8 @@ static void printOpHelp(char op)
                 "可用选项:\n"
                 "    -f, --force          覆盖已存在的 .dec 文件\n"
                 "    -r, --remove         加密成功后删除源文件/文件夹\n"
+                "    -o, --output <路径>  输出位置：给目录则写入该目录，给文件名则用该名字\n"
+                "                         加密文件夹时 -o 一律视为输出目录\n"
                 "位置参数:\n"
                 "    <路径>   要加密的文件或文件夹\n"
                 "    <密码>   可选，加密密码\n"
@@ -353,6 +355,8 @@ static void printOpHelp(char op)
                 "Options:\n"
                 "    -f, --force          Overwrite existing .dec files\n"
                 "    -r, --remove         Remove source file/folder after successful encryption\n"
+                "    -o, --output <path>  Where to write: a directory (keeps the name) or a full file name\n"
+                "                         For a folder input, -o is always treated as a directory\n"
                 "Arguments:\n"
                 "    <path>     File or folder to encrypt\n"
                 "    <password> Optional, encryption password\n"
@@ -510,11 +514,11 @@ static int doWizard()
 
     std::cout << T("\n开始处理...\n\n", "\nProcessing...\n\n");
     std::vector<std::string> pos = {path.string(), password, remarks};
-    return doEncrypt(pos, force, remove_source);
+    return doEncrypt(pos, force, remove_source, "");
 }
 
 // ---------------- 操作：加密 ----------------
-static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source)
+static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath)
 {
     if (pos.empty()) {
         std::cerr << T("错误: 参数不足，需要 <路径> (使用 -E -h 获取帮助)\n",
@@ -542,11 +546,51 @@ static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remov
     std::string safeName = get_safe_filename(path);
     if (safeName.empty()) safeName = "archive";
 
-    fs::path dst = path;
-    dst += ".dec";
+    // 目标路径：默认与源文件同目录同名加 .dec。
+    // -o 的解释规则：
+    //   · 加密目录（输入是文件夹）时，-o 一律视为输出“目录”，产物为该目录下的 <名字>.dec
+    //   · 加密单文件时，-o 是已存在目录或以 / 结尾 -> 输出目录；否则视为完整目标文件名
+    bool srcIsDir = fs::is_directory(path, ec);
+    fs::path dst;
+    if (!outPath.empty()) {
+        fs::path o = outPath;
+        bool isDir = srcIsDir
+                  || fs::is_directory(o, ec)
+                  || (!outPath.empty() && (outPath.back() == '/' || outPath.back() == '\\'));
+        if (isDir) {
+            fs::create_directories(o, ec);
+            if (ec && !fs::is_directory(o)) {
+                std::cerr << T("错误: 无法创建输出目录: ", "Error: Cannot create output directory: ")
+                          << o.string() << " (" << ec.message() << ")\n";
+                return 1;
+            }
+            dst = o / (safeName + ".dec");
+        } else {
+            // 当作完整目标文件名；父目录不存在则尝试创建
+            if (o.has_parent_path()) {
+                fs::create_directories(o.parent_path(), ec);
+                if (ec && !fs::is_directory(o.parent_path())) {
+                    std::cerr << T("错误: 无法创建输出目录: ", "Error: Cannot create output directory: ")
+                              << o.parent_path().string() << " (" << ec.message() << ")\n";
+                    return 1;
+                }
+            }
+            dst = o;
+        }
+    } else {
+        dst = path;
+        dst += ".dec";
+    }
 
     if (fs::exists(dst, ec) && !force) {
         std::cerr << T("错误: 目标已存在: ", "Error: Target exists: ") << dst.string() << T(" (使用 -f 覆盖)\n", " (use -f to overwrite)\n");
+        return 1;
+    }
+
+    // 目标与源相同会毁掉源文件，提前拦下
+    if (fs::exists(dst, ec) && fs::equivalent(path, dst, ec)) {
+        std::cerr << T("错误: 输出路径与源文件相同: ", "Error: Output path is the same as the source: ")
+                  << dst.string() << "\n";
         return 1;
     }
 
@@ -628,8 +672,10 @@ static int doDecrypt(const std::vector<std::string> &pos, bool force, const std:
             fs::path o = outPath;
             std::error_code ec;
             if (fs::is_directory(o, ec) || outPath.back() == '/' || outPath.back() == '\\') {
+                fs::create_directories(o, ec);
                 dstDir = o / origName;
             } else {
+                if (o.has_parent_path()) fs::create_directories(o.parent_path(), ec);
                 dstDir = o;
             }
         } else {
@@ -676,9 +722,21 @@ static int doDecrypt(const std::vector<std::string> &pos, bool force, const std:
         fs::path dst;
         if (!outPath.empty()) {
             fs::path o = outPath;
-            std::error_code ec;
-            if (fs::is_directory(o, ec)) dst = o / origName;
-            else dst = o;
+            std::error_code oec;
+            bool isDir = fs::is_directory(o, oec)
+                      || (!outPath.empty() && (outPath.back() == '/' || outPath.back() == '\\'));
+            if (isDir) {
+                fs::create_directories(o, oec);
+                if (oec && !fs::is_directory(o)) {
+                    std::cerr << T("错误: 无法创建输出目录: ", "Error: Cannot create output directory: ")
+                              << o.string() << " (" << oec.message() << ")\n";
+                    return 1;
+                }
+                dst = o / origName;
+            } else {
+                if (o.has_parent_path()) fs::create_directories(o.parent_path(), oec);
+                dst = o;
+            }
         } else {
             dst = src.parent_path() / origName;
         }
@@ -903,7 +961,7 @@ int main(int argc, char **argv)
 
     switch (op) {
         case 'W': return doWizard();
-        case 'E': return doEncrypt(pos, force, remove_source);
+        case 'E': return doEncrypt(pos, force, remove_source, outPath);
         case 'U': return doDecrypt(pos, force, outPath);
         case 'R': return doReadHead(pos, jsonOut);
         case 'M': return doModifyHead(pos, hasRemarks, remarks, hasIp, ip, edit);

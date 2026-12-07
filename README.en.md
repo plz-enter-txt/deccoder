@@ -1,4 +1,4 @@
-# deccoder v2.2.7
+# deccoder v2.2.8
 
 [中文文档](README.md) | English
 
@@ -136,7 +136,7 @@ It asks one question at a time so you cannot get the arguments wrong:
 ### Encrypting `-E`
 
 ```bash
-deccoder -E <path> [password] [remarks] [-f] [-r]
+deccoder -E <path> [password] [remarks] [-f] [-r] [-o <output>]
 ```
 
 - `<path>` may be a file or a directory; a directory is packed recursively and encrypted as a single archive.
@@ -144,6 +144,7 @@ deccoder -E <path> [password] [remarks] [-f] [-r]
 - Both `<password>` and `<remarks>` are optional: no password means no password is needed to decrypt, no remarks means an empty field.
 - `-f, --force` overwrites an existing `.dec`.
 - `-r, --remove` deletes the source file or directory after a successful encryption.
+- `-o, --output` chooses where to write: an existing directory or a path ending in `/` keeps the original name; anything else is taken as the full target filename. For a folder input, `-o` is always treated as a directory.
 
 ```bash
 # Encrypt a single file
