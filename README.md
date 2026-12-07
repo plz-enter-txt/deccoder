@@ -1,4 +1,4 @@
-# deccoder v2.2.9
+# deccoder v2.2.10
 
 中文 | [English](README.en.md)
 
@@ -78,9 +78,28 @@ g++ -std=c++17 -O2 -Wall -Wextra \
     src/main.cpp src/crypto.cpp src/json.cpp src/decfile.cpp src/util.cpp \
     -o deccoder
  
-Windows (MinGW) 需额外链接 Winsock：
-g++ -std=c++17 -O2 -Wall -Wextra src/*.cpp -o deccoder.exe -lws2_32
- 
+#### 交叉编译 Windows 版（在 Linux 上）
+
+不要用本机的 `g++`——它是 Linux 原生编译器，既找不到 Windows 的 `-lws2_32`，产出的也是 ELF 而非 PE 文件。必须用 mingw-w64 工具链：
+
+```bash
+# 依赖（Arch）
+sudo pacman -S mingw-w64-gcc
+
+# 一键构建（推荐），脚本会顺带校验产物确实是 PE
+./scripts/build-win.sh
+
+# 或手动执行
+x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra \
+    src/main.cpp src/crypto.cpp src/json.cpp src/decfile.cpp src/util.cpp \
+    -o deccoder.exe -lws2_32 -static
+```
+
+`-static` 很重要：把 libgcc / libstdc++ 一并静态链接，否则目标机器会因缺少
+`libstdc++-6.dll`、`libgcc_s_seh-1.dll` 而无法启动。
+
+在 Windows 本机上直接用 MinGW 或 MSVC 编译则不需要交叉编译器前缀。
+
 ### 安装到 PATH
 sudo cp build/deccoder /usr/local/bin/
  

@@ -27,3 +27,20 @@ Arch/
 # web (static site; deps are vendored under web/vendor)
 web/node_modules/
 web/package-lock.json
+
+# 临时测试目录（此前误提交进 v2.2.9，导致归档被污染）
+.c/
+.f/
+.vf/
+.vd/
+.v/
+.t/
+.o/
+.r/
+.z/
+.k2/
+.kt/
+demo/
+probe*
+/deccoder.exe
+/deccoder

@@ -1,4 +1,4 @@
-# deccoder v2.2.9
+# deccoder v2.2.10
 
 [中文文档](README.md) | English
 
@@ -88,11 +88,29 @@ g++ -std=c++17 -O2 -Wall -Wextra \
     -o deccoder
 ```
 
-On Windows with MinGW you also need to link Winsock:
+#### Cross-compiling for Windows (from Linux)
+
+Do **not** use the host `g++`: it is a Linux native compiler, so it cannot find the
+Windows `-lws2_32` import library and would emit an ELF binary rather than a PE.
+Use the mingw-w64 toolchain instead:
 
 ```bash
-g++ -std=c++17 -O2 -Wall -Wextra src/*.cpp -o deccoder.exe -lws2_32
+# dependency (Arch)
+sudo pacman -S mingw-w64-gcc
+
+# one-shot build (recommended); the script also checks the result is really a PE
+./scripts/build-win.sh
+
+# or by hand
+x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra \
+    src/main.cpp src/crypto.cpp src/json.cpp src/decfile.cpp src/util.cpp \
+    -o deccoder.exe -lws2_32 -static
 ```
+
+`-static` matters: it links libgcc / libstdc++ statically, otherwise the target machine
+fails to start with a missing `libstdc++-6.dll` or `libgcc_s_seh-1.dll`.
+
+When building natively on Windows with MinGW or MSVC, drop the cross-compiler prefix.
 
 ### Installing to PATH
 
