@@ -58,7 +58,8 @@ namespace dec {
                      const std::string& remarks,
                      bool is_archive,
                      std::string& err,
-                     ProgressCb progressCb = nullptr);
+                     ProgressCb progressCb = nullptr,
+                     bool verifyAfterWrite = false);
 
     DecError decryptBody(const std::filesystem::path& src,
                          const HeaderInfo& h,

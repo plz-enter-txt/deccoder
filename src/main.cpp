@@ -197,8 +197,8 @@ static std::string readLine(const std::string &prompt, bool hide = false)
     return buf;
 }
 
-static const char *kVersion = "2.2.8";
-static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath = "");
+static const char *kVersion = "2.2.9";
+static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath = "", bool verify = false);
 static int doWizard();
 
 // ---------------- 进度条 ----------------
@@ -346,6 +346,8 @@ static void printOpHelp(char op)
                 "    -r, --remove         加密成功后删除源文件/文件夹\n"
                 "    -o, --output <路径>  输出位置：给目录则写入该目录，给文件名则用该名字\n"
                 "                         加密文件夹时 -o 一律视为输出目录\n"
+                "    --verify             写完后立即解密一遍与源比对，不一致则删掉产物并报错\n"
+                "                         （耗时约翻倍，重要文件或可疑存储建议开启）\n"
                 "位置参数:\n"
                 "    <路径>   要加密的文件或文件夹\n"
                 "    <密码>   可选，加密密码\n"
@@ -357,6 +359,9 @@ static void printOpHelp(char op)
                 "    -r, --remove         Remove source file/folder after successful encryption\n"
                 "    -o, --output <path>  Where to write: a directory (keeps the name) or a full file name\n"
                 "                         For a folder input, -o is always treated as a directory\n"
+                "    --verify             Decrypt the output right away and compare with the source;\n"
+                "                         on mismatch the output is discarded and an error is reported\n"
+                "                         (roughly doubles the time; worth it for important files)\n"
                 "Arguments:\n"
                 "    <path>     File or folder to encrypt\n"
                 "    <password> Optional, encryption password\n"
@@ -518,7 +523,7 @@ static int doWizard()
 }
 
 // ---------------- 操作：加密 ----------------
-static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath)
+static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath, bool verify)
 {
     if (pos.empty()) {
         std::cerr << T("错误: 参数不足，需要 <路径> (使用 -E -h 获取帮助)\n",
@@ -604,7 +609,7 @@ static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remov
             return 1;
         }
 
-        bool ok = encryptFile(tmpArchive, dst, password, remarks, true, err, progressCallback);
+        bool ok = encryptFile(tmpArchive, dst, password, remarks, true, err, progressCallback, verify);
         fs::remove(tmpArchive);
 
         if (ok) {
@@ -624,7 +629,7 @@ static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remov
         // 普通文件
         std::string err;
         // 调用加密，传入进度条回调
-        if (encryptFile(path, dst, password, remarks, false, err, progressCallback)) {
+        if (encryptFile(path, dst, password, remarks, false, err, progressCallback, verify)) {
             std::cout << T("[完成] ", "[Done] ") << path.string() << " -> " << dst.string() << "\n";
             if (remove_source) {
                 std::error_code rm_ec;
@@ -915,6 +920,7 @@ int main(int argc, char **argv)
     char op = 0;
     bool help = false, version = false;
     bool force = false, jsonOut = false, edit = false, remove_source = false;
+    bool verify = false;
     bool hasRemarks = false, hasIp = false;
     std::string remarks, ip, outPath;
     std::vector<std::string> pos;
@@ -930,6 +936,7 @@ int main(int argc, char **argv)
         else if (a == "-W" || a == "--wizard") { op = 'W'; }
         else if (a == "-f" || a == "--force") { force = true; }
         else if (a == "-r" || a == "--remove") { remove_source = true; }
+        else if (a == "--verify") { verify = true; }
         else if (a == "--json") { jsonOut = true; }
         else if (a == "-e" || a == "--edit") { edit = true; }
         else if (a == "--remarks") {
@@ -961,7 +968,7 @@ int main(int argc, char **argv)
 
     switch (op) {
         case 'W': return doWizard();
-        case 'E': return doEncrypt(pos, force, remove_source, outPath);
+        case 'E': return doEncrypt(pos, force, remove_source, outPath, verify);
         case 'U': return doDecrypt(pos, force, outPath);
         case 'R': return doReadHead(pos, jsonOut);
         case 'M': return doModifyHead(pos, hasRemarks, remarks, hasIp, ip, edit);

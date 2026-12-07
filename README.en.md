@@ -1,4 +1,4 @@
-# deccoder v2.2.8
+# deccoder v2.2.9
 
 [中文文档](README.md) | English
 
@@ -136,7 +136,7 @@ It asks one question at a time so you cannot get the arguments wrong:
 ### Encrypting `-E`
 
 ```bash
-deccoder -E <path> [password] [remarks] [-f] [-r] [-o <output>]
+deccoder -E <path> [password] [remarks] [-f] [-r] [-o <output>] [--verify]
 ```
 
 - `<path>` may be a file or a directory; a directory is packed recursively and encrypted as a single archive.
@@ -145,6 +145,7 @@ deccoder -E <path> [password] [remarks] [-f] [-r] [-o <output>]
 - `-f, --force` overwrites an existing `.dec`.
 - `-r, --remove` deletes the source file or directory after a successful encryption.
 - `-o, --output` chooses where to write: an existing directory or a path ending in `/` keeps the original name; anything else is taken as the full target filename. For a folder input, `-o` is always treated as a directory.
+- `--verify` decrypts the output right after writing and compares it byte-for-byte with the source; on mismatch the output is discarded and an error is reported. Roughly doubles the time, but catches the case where the program reports success while the bytes on disk are wrong (some FUSE / network mounts mix pages when overwriting large files). Recommended for important data or uncertain storage.
 
 ```bash
 # Encrypt a single file

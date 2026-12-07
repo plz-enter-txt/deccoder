@@ -324,11 +324,81 @@ namespace dec {
         return true;
     }
 
+    // ---------------- 写后校验 ----------------
+    // 把 dst 解密回内存并与 src 逐字节比对。仅在 --verify 时启用，
+    // 代价是额外一次完整读盘 + 解密（约为加密耗时的一倍）。
+    static bool verifyOutput(const fs::path& src, const fs::path& dst,
+                             const std::string& password, std::string& err) {
+        HeaderInfo h;
+        DecError e = readHeader(dst, password, h);
+        if (e != DecError::Ok) {
+            err = tr("重新读取产物头部失败: ", "Cannot re-read the output header: ");
+            err += decErrorText(e);
+            return false;
+        }
+
+        Bytes bn;
+        if (!base64Decode(h.json.getString("body_nonce"), bn) || bn.size() != 12) {
+            err = tr("产物头部缺少有效的 body_nonce", "The output header has no valid body_nonce");
+            return false;
+        }
+
+        std::ifstream in(dst, std::ios::binary);
+        std::ifstream s(src, std::ios::binary);
+        if (!in || !s) {
+            err = tr("无法打开文件进行比对", "Cannot open files for comparison");
+            return false;
+        }
+
+        in.seekg(0, std::ios::end);
+        uint64_t fileSize = (uint64_t)in.tellg();
+        if (fileSize < h.bodyOffset + kMacLen) {
+            err = tr("产物长度不足", "The output is truncated");
+            return false;
+        }
+        uint64_t cipherLen = fileSize - h.bodyOffset - kMacLen;
+        in.seekg((std::streamoff)h.bodyOffset, std::ios::beg);
+
+        Nonce12 bn12;
+        std::memcpy(bn12.data(), bn.data(), 12);
+        ChaCha20 cc(bodyKey(h.key), bn12, 1);
+
+        std::vector<char> b1(64 * 1024), b2(64 * 1024);
+        uint64_t remain = cipherLen;
+        while (remain > 0) {
+            size_t want = (size_t)std::min<uint64_t>(remain, b1.size());
+            in.read(b1.data(), (std::streamsize)want);
+            std::streamsize got = in.gcount();
+            if (got <= 0) break;
+            s.read(b2.data(), got);
+            std::streamsize got2 = s.gcount();
+            if (got2 != got) {
+                err = tr("源文件与产物长度不一致", "Source and output differ in length");
+                return false;
+            }
+            cc.xorData((uint8_t*)b1.data(), (size_t)got);
+            if (std::memcmp(b1.data(), b2.data(), (size_t)got) != 0) {
+                err = tr("产物内容与源文件不一致（写入端可能出错）",
+                         "Output content does not match the source (the write path is suspect)");
+                return false;
+            }
+            remain -= (uint64_t)got;
+        }
+
+        char extra;
+        if (s.read(&extra, 1).gcount() > 0) {
+            err = tr("源文件比产物长，源文件在加密期间被修改",
+                     "The source is longer than the output; it changed during encryption");
+            return false;
+        }
+        return true;
+    }
+
     // ---------------- 加密函数 ----------------
     bool encryptFile(const fs::path& src, const fs::path& dst,
                      const std::string& password, const std::string& remarks,
                      bool is_archive, std::string& err,
-                     ProgressCb progressCb) {
+                     ProgressCb progressCb, bool verifyAfterWrite) {
         std::error_code ec;
         uintmax_t size = fs::file_size(src, ec);
         if (ec) { err = tr("无法读取源文件大小: ", "Cannot read source file size: ") + ec.message(); return false; }
@@ -423,6 +493,20 @@ namespace dec {
             fs::remove(tmp);
             err = tr("无法写入目标文件（刷盘失败）: ", "Cannot write target file (fsync failed): ") + ec.message();
             return false;
+        }
+
+        // 可选：写完立刻把产物读回来解一遍，与源文件逐字节比对。
+        // 用来抓住那些「文件系统报告写入成功、实际内容却是错的」的情况
+        // （典型如某些 FUSE / 网络挂载点在覆盖大文件时发生的页级数据混合）。
+        if (verifyAfterWrite) {
+            std::string verr;
+            if (!verifyOutput(src, dst, password, verr)) {
+                // 产物不可信：删掉它，避免用户以为加密成功
+                std::error_code rmec;
+                fs::remove(dst, rmec);
+                err = tr("校验失败，产物已丢弃: ", "Verification failed, output discarded: ") + verr;
+                return false;
+            }
         }
         return true;
                      }
