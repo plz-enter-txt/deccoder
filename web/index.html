@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>deccoder web</title>
+<meta name="description" content="Encrypt and decrypt .dec files in your browser. Nothing is uploaded.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="wrap">
+  <header>
+    <h1 id="title">deccoder 网页版</h1>
+    <p id="subtitle" class="sub"></p>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="encrypt" id="tab-encrypt">加密</button>
+    <button class="tab" data-tab="decrypt" id="tab-decrypt">解密</button>
+    <button class="tab" data-tab="read" id="tab-read">查看头部</button>
+  </nav>
+
+  <!-- 拖放区 -->
+  <section id="dropzone" class="dropzone">
+    <p id="drop-text">把文件或文件夹拖到这里</p>
+    <div class="drop-actions">
+      <button id="btn-files" class="btn ghost">选择文件</button>
+      <button id="btn-folder" class="btn ghost">选择文件夹</button>
+    </div>
+    <p class="hint" id="folder-note"></p>
+  </section>
+
+  <input type="file" id="file-input" multiple hidden>
+  <input type="file" id="dir-input" webkitdirectory directory multiple hidden>
+  <input type="file" id="dec-input" accept=".dec" multiple hidden>
+
+  <!-- 加密面板 -->
+  <section class="pane" data-pane="encrypt">
+    <label class="field">
+      <span id="lbl-password">密码</span>
+      <input type="password" id="pw-enc" autocomplete="new-password">
+    </label>
+    <label class="field" id="confirm-row" hidden>
+      <span id="lbl-password-confirm">确认密码</span>
+      <input type="password" id="pw-confirm" autocomplete="new-password">
+    </label>
+    <label class="field">
+      <span id="lbl-remarks">备注</span>
+      <input type="text" id="remarks">
+    </label>
+  </section>
+
+  <!-- 解密面板 -->
+  <section class="pane" data-pane="decrypt" hidden>
+    <label class="field">
+      <span id="lbl-password-dec">密码</span>
+      <input type="password" id="pw-dec" autocomplete="current-password">
+    </label>
+    <fieldset class="formats">
+      <legend id="lbl-format">解密后打包为</legend>
+      <label><input type="radio" name="fmt" value="zip" checked> ZIP</label>
+      <label><input type="radio" name="fmt" value="rar"> RAR</label>
+      <label><input type="radio" name="fmt" value="7z"> 7Z</label>
+    </fieldset>
+  </section>
+
+  <!-- 读头面板 -->
+  <section class="pane" data-pane="read" hidden>
+    <label class="field">
+      <span id="lbl-password-read">密码</span>
+      <input type="password" id="pw-read" autocomplete="current-password">
+    </label>
+    <p class="hint" id="read-hint"></p>
+  </section>
+
+  <div class="actions">
+    <button id="btn-start" class="btn primary">开始</button>
+  </div>
+
+  <p id="status" class="status" hidden></p>
+
+  <div id="picked" class="picked"></div>
+  <div id="results" class="results"></div>
+
+  <footer>
+    <p class="hint" id="local-note"></p>
+    <p class="hint">
+      <a href="https://github.com/plz-enter-txt/deccoder">github.com/plz-enter-txt/deccoder</a>
+      · format v2 · ChaCha20 + HMAC-SHA256
+    </p>
+  </footer>
+</main>
+<script type="module" src="dec-web.js"></script>
+</body>
+</html>

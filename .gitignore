@@ -23,3 +23,7 @@ Arch/
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #cmake-build-*
+
+# web (static site; deps are vendored under web/vendor)
+web/node_modules/
+web/package-lock.json

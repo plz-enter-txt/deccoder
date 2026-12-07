@@ -1,0 +1,47 @@
+name: web
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'src/**'
+      - '.github/workflows/web.yml'
+  pull_request:
+    paths:
+      - 'web/**'
+      - 'src/**'
+      - '.github/workflows/web.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # 互通测试：先编译 C++ 版作为契约基准，再验证浏览器端实现与之逐字节兼容
+  test:
+    name: interop test (C++ ↔ web)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the C++ reference binary
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          ./build/deccoder -V
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run interoperability tests
+        working-directory: web
+        run: node tests/interop.mjs ../../build/deccoder "$RUNNER_TEMP/interop"
+
+      - name: Install archive tools
+        run: sudo apt-get update && sudo apt-get install -y p7zip-full unrar-free
+
+      - name: Verify zip / rar / 7z export
+        working-directory: web
+        run: node tests/archive.mjs "$RUNNER_TEMP/archives"

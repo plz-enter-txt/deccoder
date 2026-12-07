@@ -1,0 +1,613 @@
+// ============================================================================
+// dec-core.js — deccoder 的浏览器端实现（与 C++ 版逐字节兼容）
+// 契约基准：src/crypto.cpp、src/decfile.cpp、src/json.cpp
+//   域分离标签 : "DECF-BODY-KEY" / "DECF-MAC-KEY"
+//   KDF        : k=SHA256(pwd||salt); i=1..it-1: k=SHA256(k||salt||LE32(i))
+//   ChaCha20   : 20 轮，counter 从 1 开始，状态字 12 为 32 位计数器
+//   认证       : HMAC-SHA256(pre16 || headerBlock || 正文密文) 附在文件尾
+// ============================================================================
+
+export const FORMAT_VERSION = 2;
+export const MAC_LEN = 32;
+export const SALT_LEN = 16;
+export const DEFAULT_ITERATIONS = 100000;
+
+export const FLAG_HEADER_ENCRYPTED = 0x01;
+export const FLAG_HAS_PASSWORD = 0x02;
+
+export const DecError = {
+  Ok: 'Ok',
+  NotDecFile: 'NotDecFile',
+  VersionTooNew: 'VersionTooNew',
+  NeedPassword: 'NeedPassword',
+  WrongPassword: 'WrongPassword',
+  BadHeader: 'BadHeader',
+  IoError: 'IoError',
+  IntegrityFailed: 'IntegrityFailed',
+};
+
+export class DecErrorInfo extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const TEXT = {
+  zh: {
+    NotDecFile: '这不是一个DEC加密文件',
+    VersionTooNew: 'dec版本大于当前decoder版本：此版本不支持这个Dec文件',
+    NeedPassword: '此文件需要密码',
+    WrongPassword: '密码错误',
+    BadHeader: 'DEC 文件头已损坏',
+    IoError: '文件读写错误',
+    IntegrityFailed: '文件已被篡改或损坏 (MAC 校验失败)',
+  },
+  en: {
+    NotDecFile: 'This is not a DEC encrypted file',
+    VersionTooNew: 'The .dec version is newer than this deccoder; this version cannot open it',
+    NeedPassword: 'This file requires a password',
+    WrongPassword: 'Wrong password',
+    BadHeader: 'The DEC header is corrupted',
+    IoError: 'File I/O error',
+    IntegrityFailed: 'File has been tampered with or is corrupted (MAC verification failed)',
+  },
+};
+
+export function errorText(code, lang = 'zh') {
+  return (TEXT[lang] || TEXT.zh)[code] || String(code);
+}
+
+export function fail(code, lang = 'zh') {
+  throw new DecErrorInfo(code, errorText(code, lang));
+}
+
+// ---------------------------------------------------------------- SHA-256 ---
+const K256 = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+
+export class Sha256 {
+  constructor() {
+    this.h = new Uint32Array([
+      0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ]);
+    this.buf = new Uint8Array(64);
+    this.bufLen = 0;
+    this.total = 0; // 字节数，用 number（< 2^53 够用）
+    this.w = new Uint32Array(64);
+  }
+
+  _block(p, off) {
+    const w = this.w;
+    const h = this.h;
+    for (let i = 0; i < 16; i++) {
+      const j = off + i * 4;
+      w[i] = (p[j] << 24) | (p[j + 1] << 16) | (p[j + 2] << 8) | p[j + 3];
+    }
+    for (let i = 16; i < 64; i++) {
+      const x = w[i - 15], y = w[i - 2];
+      const s0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >>> 3);
+      const s1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h[0], b = h[1], c = h[2], d = h[3];
+    let e = h[4], f = h[5], g = h[6], k = h[7];
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (k + S1 + ch + K256[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      k = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0;
+    h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0;
+    h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0;
+    h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + k) >>> 0;
+  }
+
+  update(data) {
+    const p = data instanceof Uint8Array ? data : new Uint8Array(data);
+    let len = p.length;
+    let off = 0;
+    this.total += len;
+    while (len > 0) {
+      const take = Math.min(64 - this.bufLen, len);
+      this.buf.set(p.subarray(off, off + take), this.bufLen);
+      this.bufLen += take; off += take; len -= take;
+      if (this.bufLen === 64) { this._block(this.buf, 0); this.bufLen = 0; }
+    }
+    return this;
+  }
+
+  digest() {
+    const bits = this.total * 8;
+    // 0x80 之后补零到 56 字节（不足则跨块），再接 8 字节大端位长
+    const padLen = this.bufLen < 56 ? 56 - this.bufLen : 120 - this.bufLen;
+    const pad = new Uint8Array(padLen);
+    pad[0] = 0x80;
+    const totalSaved = this.total;
+    this.update(pad);
+    const lenBytes = new Uint8Array(8);
+    const hi = Math.floor(bits / 0x100000000);
+    const lo = bits >>> 0;
+    lenBytes[0] = (hi >>> 24) & 255; lenBytes[1] = (hi >>> 16) & 255;
+    lenBytes[2] = (hi >>> 8) & 255; lenBytes[3] = hi & 255;
+    lenBytes[4] = (lo >>> 24) & 255; lenBytes[5] = (lo >>> 16) & 255;
+    lenBytes[6] = (lo >>> 8) & 255; lenBytes[7] = lo & 255;
+    this.update(lenBytes);
+    this.total = totalSaved;
+    const out = new Uint8Array(32);
+    for (let i = 0; i < 8; i++) {
+      out[i * 4] = (this.h[i] >>> 24) & 255;
+      out[i * 4 + 1] = (this.h[i] >>> 16) & 255;
+      out[i * 4 + 2] = (this.h[i] >>> 8) & 255;
+      out[i * 4 + 3] = this.h[i] & 255;
+    }
+    return out;
+  }
+}
+
+export function sha256(data) {
+  return new Sha256().update(data).digest();
+}
+
+// --------------------------------------------------------------- ChaCha20 ---
+const rotl = (x, n) => ((x << n) | (x >>> (32 - n))) >>> 0;
+
+export class ChaCha20 {
+  constructor(key, nonce, counter = 1) {
+    this.state = new Uint32Array(16);
+    this.state[0] = 0x61707865; this.state[1] = 0x3320646e;
+    this.state[2] = 0x79622d32; this.state[3] = 0x6b206574;
+    for (let i = 0; i < 8; i++) {
+      const j = i * 4;
+      this.state[4 + i] = (key[j] | (key[j + 1] << 8) | (key[j + 2] << 16) | (key[j + 3] << 24)) >>> 0;
+    }
+    this.state[12] = counter >>> 0;
+    for (let i = 0; i < 3; i++) {
+      const j = i * 4;
+      this.state[13 + i] = (nonce[j] | (nonce[j + 1] << 8) | (nonce[j + 2] << 16) | (nonce[j + 3] << 24)) >>> 0;
+    }
+    this.keystream = new Uint8Array(64);
+    this.pos = 64;
+    this.block_ = new Uint32Array(16);
+    this.work_ = new Uint32Array(16);
+  }
+
+  _refill() {
+    const s = this.state, x = this.work_;
+    x.set(s);
+    for (let i = 0; i < 10; i++) {
+      // 列
+      x[0] = (x[0] + x[4]) >>> 0; x[12] ^= x[0]; x[12] = rotl(x[12], 16);
+      x[8] = (x[8] + x[12]) >>> 0; x[4] ^= x[8]; x[4] = rotl(x[4], 12);
+      x[0] = (x[0] + x[4]) >>> 0; x[12] ^= x[0]; x[12] = rotl(x[12], 8);
+      x[8] = (x[8] + x[12]) >>> 0; x[4] ^= x[8]; x[4] = rotl(x[4], 7);
+
+      x[1] = (x[1] + x[5]) >>> 0; x[13] ^= x[1]; x[13] = rotl(x[13], 16);
+      x[9] = (x[9] + x[13]) >>> 0; x[5] ^= x[9]; x[5] = rotl(x[5], 12);
+      x[1] = (x[1] + x[5]) >>> 0; x[13] ^= x[1]; x[13] = rotl(x[13], 8);
+      x[9] = (x[9] + x[13]) >>> 0; x[5] ^= x[9]; x[5] = rotl(x[5], 7);
+
+      x[2] = (x[2] + x[6]) >>> 0; x[14] ^= x[2]; x[14] = rotl(x[14], 16);
+      x[10] = (x[10] + x[14]) >>> 0; x[6] ^= x[10]; x[6] = rotl(x[6], 12);
+      x[2] = (x[2] + x[6]) >>> 0; x[14] ^= x[2]; x[14] = rotl(x[14], 8);
+      x[10] = (x[10] + x[14]) >>> 0; x[6] ^= x[10]; x[6] = rotl(x[6], 7);
+
+      x[3] = (x[3] + x[7]) >>> 0; x[15] ^= x[3]; x[15] = rotl(x[15], 16);
+      x[11] = (x[11] + x[15]) >>> 0; x[7] ^= x[11]; x[7] = rotl(x[7], 12);
+      x[3] = (x[3] + x[7]) >>> 0; x[15] ^= x[3]; x[15] = rotl(x[15], 8);
+      x[11] = (x[11] + x[15]) >>> 0; x[7] ^= x[11]; x[7] = rotl(x[7], 7);
+
+      // 对角
+      x[0] = (x[0] + x[5]) >>> 0; x[15] ^= x[0]; x[15] = rotl(x[15], 16);
+      x[10] = (x[10] + x[15]) >>> 0; x[5] ^= x[10]; x[5] = rotl(x[5], 12);
+      x[0] = (x[0] + x[5]) >>> 0; x[15] ^= x[0]; x[15] = rotl(x[15], 8);
+      x[10] = (x[10] + x[15]) >>> 0; x[5] ^= x[10]; x[5] = rotl(x[5], 7);
+
+      x[1] = (x[1] + x[6]) >>> 0; x[12] ^= x[1]; x[12] = rotl(x[12], 16);
+      x[11] = (x[11] + x[12]) >>> 0; x[6] ^= x[11]; x[6] = rotl(x[6], 12);
+      x[1] = (x[1] + x[6]) >>> 0; x[12] ^= x[1]; x[12] = rotl(x[12], 8);
+      x[11] = (x[11] + x[12]) >>> 0; x[6] ^= x[11]; x[6] = rotl(x[6], 7);
+
+      x[2] = (x[2] + x[7]) >>> 0; x[13] ^= x[2]; x[13] = rotl(x[13], 16);
+      x[8] = (x[8] + x[13]) >>> 0; x[7] ^= x[8]; x[7] = rotl(x[7], 12);
+      x[2] = (x[2] + x[7]) >>> 0; x[13] ^= x[2]; x[13] = rotl(x[13], 8);
+      x[8] = (x[8] + x[13]) >>> 0; x[7] ^= x[8]; x[7] = rotl(x[7], 7);
+
+      x[3] = (x[3] + x[4]) >>> 0; x[14] ^= x[3]; x[14] = rotl(x[14], 16);
+      x[9] = (x[9] + x[14]) >>> 0; x[4] ^= x[9]; x[4] = rotl(x[4], 12);
+      x[3] = (x[3] + x[4]) >>> 0; x[14] ^= x[3]; x[14] = rotl(x[14], 8);
+      x[9] = (x[9] + x[14]) >>> 0; x[4] ^= x[9]; x[4] = rotl(x[4], 7);
+    }
+    const ks = this.keystream;
+    for (let i = 0; i < 16; i++) {
+      const v = (x[i] + s[i]) >>> 0;
+      ks[i * 4] = v & 255;
+      ks[i * 4 + 1] = (v >>> 8) & 255;
+      ks[i * 4 + 2] = (v >>> 16) & 255;
+      ks[i * 4 + 3] = (v >>> 24) & 255;
+    }
+    s[12] = (s[12] + 1) >>> 0;
+    this.pos = 0;
+  }
+
+  // 就地异或（返回新数组，便于链式使用）
+  xor(data) {
+    const out = new Uint8Array(data.length);
+    for (let i = 0; i < data.length; i++) {
+      if (this.pos === 64) this._refill();
+      out[i] = data[i] ^ this.keystream[this.pos++];
+    }
+    return out;
+  }
+}
+
+// ------------------------------------------------------------ Base64 -------
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+export function base64Encode(bytes) {
+  let out = '';
+  let i = 0;
+  while (i + 2 < bytes.length) {
+    const v = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+    out += B64[(v >> 18) & 63] + B64[(v >> 12) & 63] + B64[(v >> 6) & 63] + B64[v & 63];
+    i += 3;
+  }
+  if (i + 1 === bytes.length) {
+    const v = bytes[i] << 16;
+    out += B64[(v >> 18) & 63] + B64[(v >> 12) & 63] + '==';
+  } else if (i + 2 === bytes.length) {
+    const v = (bytes[i] << 16) | (bytes[i + 1] << 8);
+    out += B64[(v >> 18) & 63] + B64[(v >> 12) & 63] + B64[(v >> 6) & 63] + '=';
+  }
+  return out;
+}
+
+export function base64Decode(str) {
+  const rev = base64Decode._rev || (base64Decode._rev = (() => {
+    const r = new Int16Array(256).fill(-1);
+    for (let i = 0; i < 64; i++) r[B64.charCodeAt(i)] = i;
+    return r;
+  })());
+  const out = [];
+  let buf = 0, bits = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    if (ch === 61 || ch === 10 || ch === 13 || ch === 32) continue;
+    const v = rev[ch & 255];
+    if (v < 0) return null;
+    buf = (buf << 6) | v;
+    bits += 6;
+    if (bits >= 8) { bits -= 8; out.push((buf >> bits) & 0xff); }
+  }
+  return new Uint8Array(out);
+}
+
+// ------------------------------------------------------------------ KDF ----
+export function deriveKey(password, salt, iterations) {
+  const pw = new TextEncoder().encode(password || '');
+  const first = new Uint8Array(pw.length + salt.length);
+  first.set(pw, 0);
+  first.set(salt, pw.length);
+  let k = sha256(first);
+
+  const it = iterations >>> 0;
+  if (it > 1) {
+    const buf = new Uint8Array(32 + salt.length + 4);
+    buf.set(salt, 32);
+    for (let i = 1; i < it; i++) {
+      buf.set(k, 0);
+      buf[32 + salt.length] = i & 255;
+      buf[32 + salt.length + 1] = (i >>> 8) & 255;
+      buf[32 + salt.length + 2] = (i >>> 16) & 255;
+      buf[32 + salt.length + 3] = (i >>> 24) & 255;
+      k = sha256(buf);
+    }
+  }
+  return k;
+}
+
+// ----------------------------------------------------------------- HMAC ----
+export class HmacSha256 {
+  constructor(key) {
+    const ipad = new Uint8Array(64);
+    const opad = new Uint8Array(64);
+    for (let i = 0; i < 64; i++) {
+      const k = i < key.length ? key[i] : 0;
+      ipad[i] = k ^ 0x36;
+      opad[i] = k ^ 0x5c;
+    }
+    this.inner = new Sha256().update(ipad);
+    this.outer = new Sha256().update(opad);
+  }
+  update(data) { this.inner.update(data); return this; }
+  digest() {
+    const ih = this.inner.digest();
+    return this.outer.update(ih).digest();
+  }
+}
+
+export function hmacKeyFromMaster(masterKey) {
+  const tag = new TextEncoder().encode('DECF-MAC-KEY');
+  const b = new Uint8Array(tag.length + masterKey.length);
+  b.set(tag, 0); b.set(masterKey, tag.length);
+  return sha256(b);
+}
+
+export function bodyKey(masterKey) {
+  const tag = new TextEncoder().encode('DECF-BODY-KEY');
+  const b = new Uint8Array(tag.length + masterKey.length);
+  b.set(tag, 0); b.set(masterKey, tag.length);
+  return sha256(b);
+}
+
+export function checkOf(key) {
+  return base64Encode(sha256(key).subarray(0, 8));
+}
+
+// ------------------------------------------------------------- 小工具 ------
+export function randomBytes(n) {
+  const b = new Uint8Array(n);
+  crypto.getRandomValues(b);
+  return b;
+}
+
+export function concat(arrays) {
+  let total = 0;
+  for (const a of arrays) total += a.length;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const a of arrays) { out.set(a, off); off += a.length; }
+  return out;
+}
+
+function bytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+const LE32 = (v) => new Uint8Array([v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]);
+
+function readLE32(b, off) {
+  return (b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)) >>> 0;
+}
+
+function buildPre(flags, headerLen) {
+  const pre = new Uint8Array(16);
+  pre[0] = 0x44; pre[1] = 0x45; pre[2] = 0x43; pre[3] = 0x46; // "DECF"
+  pre[4] = FORMAT_VERSION & 0xff;
+  pre[5] = (FORMAT_VERSION >>> 8) & 0xff;
+  pre[6] = flags;
+  pre[8] = headerLen & 255;
+  pre[9] = (headerLen >>> 8) & 255;
+  pre[10] = (headerLen >>> 16) & 255;
+  pre[11] = (headerLen >>> 24) & 255;
+  return pre;
+}
+
+function isoNow() {
+  return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function headerJson(fields) {
+  // 与 Json::dump(2) 的输出风格保持一致：2 空格缩进、"key": value
+  const lines = Object.entries(fields).map(([k, v]) => {
+    const val = typeof v === 'number' ? String(v) : JSON.stringify(v);
+    return `  ${JSON.stringify(k)}: ${val}`;
+  });
+  return '{\n' + lines.join(',\n') + '\n}';
+}
+
+// ============================================================ 读取头部 =====
+export function readHeader(buf, password) {
+  const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (u8.length < 32) fail(DecError.NotDecFile);
+  if (!(u8[0] === 0x44 && u8[1] === 0x45 && u8[2] === 0x43 && u8[3] === 0x46)) {
+    fail(DecError.NotDecFile);
+  }
+  const version = u8[4] | (u8[5] << 8);
+  if (version > FORMAT_VERSION) fail(DecError.VersionTooNew);
+
+  const flags = u8[6];
+  const headerLen = readLE32(u8, 8);
+  if (headerLen < 32 || headerLen > (64 * 1024 * 1024)) fail(DecError.NotDecFile);
+  if (16 + headerLen > u8.length) fail(DecError.NotDecFile);
+
+  const hb = u8.subarray(16, 16 + headerLen);
+  const hasPassword = (flags & FLAG_HAS_PASSWORD) !== 0;
+  if (hasPassword && !password) fail(DecError.NeedPassword);
+  const pwd = hasPassword ? password : '';
+
+  const salt = hb.subarray(0, 16);
+  const headerNonce = hb.subarray(16, 28);
+  let iterations = readLE32(hb, 28);
+  if (iterations === 0 || iterations > 5000000) iterations = DEFAULT_ITERATIONS;
+
+  const key = deriveKey(pwd, salt, iterations);
+
+  const plain = new ChaCha20(key, headerNonce, 1).xor(hb.subarray(32));
+  let json;
+  try {
+    json = JSON.parse(new TextDecoder().decode(plain).replace(/\0+$/, ''));
+  } catch {
+    fail(DecError.WrongPassword);
+  }
+  if (json.check !== checkOf(key)) fail(DecError.WrongPassword);
+
+  return {
+    version,
+    flags,
+    headerLen,
+    headerBlock: hb,
+    salt,
+    headerNonce,
+    iterations,
+    key,
+    hasPassword,
+    bodyOffset: 16 + headerLen,
+    json,
+  };
+}
+
+// ========================================================== 解密正文 =======
+export function decryptBody(buf, header, onProgress) {
+  const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const bNonce = base64Decode(header.json.body_nonce || '');
+  if (!bNonce || bNonce.length !== 12) fail(DecError.BadHeader);
+
+  const fileSize = u8.length;
+  const hasMac = header.version >= 2 && fileSize >= header.bodyOffset + MAC_LEN;
+  const cipherLen = fileSize - header.bodyOffset - (hasMac ? MAC_LEN : 0);
+  if (cipherLen < 0) fail(DecError.BadHeader);
+
+  const cipher = u8.subarray(header.bodyOffset, header.bodyOffset + cipherLen);
+
+  if (hasMac) {
+    const hmac = new HmacSha256(hmacKeyFromMaster(header.key));
+    hmac.update(u8.subarray(0, 16));
+    hmac.update(header.headerBlock);
+    hmac.update(cipher);
+    const expected = u8.subarray(fileSize - MAC_LEN);
+    const actual = hmac.digest();
+    if (!bytesEqual(expected, actual)) fail(DecError.IntegrityFailed);
+    if (onProgress) onProgress(1);
+  }
+
+  const plain = new ChaCha20(bodyKey(header.key), bNonce, 1).xor(cipher);
+  return plain;
+}
+
+// ========================================================== 加密正文 =======
+export function encryptBytes(plain, opts = {}) {
+  const {
+    password = '',
+    remarks = '',
+    originalName = 'file',
+    isArchive = false,
+    sourceIp = '',
+    originalMtime = '',
+    iterations = DEFAULT_ITERATIONS,
+  } = opts;
+
+  const salt = randomBytes(SALT_LEN);
+  const headerNonce = randomBytes(12);
+  const bodyNonce = randomBytes(12);
+  const key = deriveKey(password, salt, iterations);
+
+  const js = headerJson({
+    format: FORMAT_VERSION,
+    remarks,
+    source_ip: sourceIp,
+    original_name: originalName,
+    original_size: plain.length,
+    original_mtime: originalMtime || isoNow(),
+    encrypted_at: isoNow(),
+    modified_at: isoNow(),
+    cipher: 'chacha20',
+    kdf: 'sha256-iter',
+    body_nonce: base64Encode(bodyNonce),
+    check: checkOf(key),
+    ...(isArchive ? { is_archive: 1 } : {}),
+  });
+
+  const headerPlain = new TextEncoder().encode(js);
+  const headerCipher = new ChaCha20(key, headerNonce, 1).xor(headerPlain);
+
+  const hblock = concat([salt, headerNonce, LE32(iterations), headerCipher]);
+
+  let flags = FLAG_HEADER_ENCRYPTED;
+  if (password) flags |= FLAG_HAS_PASSWORD;
+  const pre = buildPre(flags, hblock.length);
+
+  const bodyCipher = new ChaCha20(bodyKey(key), bodyNonce, 1).xor(plain);
+
+  const hmac = new HmacSha256(hmacKeyFromMaster(key));
+  hmac.update(pre);
+  hmac.update(hblock);
+  hmac.update(bodyCipher);
+  const mac = hmac.digest();
+
+  return concat([pre, hblock, bodyCipher, mac]);
+}
+
+// ==================================================== DECF 归档（TLV）=====
+// 布局：type(1) | nameLen(4, LE) | name | size(8, LE) | [fileData]
+//   type 0 = 普通文件, 1 = 目录
+export function packArchive(entries) {
+  const chunks = [];
+  const enc = new TextEncoder();
+  for (const e of entries) {
+    const nameBytes = enc.encode(e.path.replace(/\\/g, '/'));
+    const isDir = !!e.isDir;
+    const data = e.data && e.data.length ? e.data : new Uint8Array(0);
+    const head = new Uint8Array(1 + 4 + nameBytes.length + 8);
+    head[0] = isDir ? 1 : 0;
+    head.set(LE32(nameBytes.length), 1);
+    head.set(nameBytes, 5);
+    const size = isDir ? 0 : data.length;
+    head[5 + nameBytes.length] = size & 255;
+    head[5 + nameBytes.length + 1] = (size >>> 8) & 255;
+    head[5 + nameBytes.length + 2] = (size >>> 16) & 255;
+    head[5 + nameBytes.length + 3] = (size >>> 24) & 255;
+    // size 高 32 位保持 0（浏览器端单文件上限远小于 4GB）
+    chunks.push(head);
+    if (!isDir && data.length) chunks.push(data);
+  }
+  return concat(chunks);
+}
+
+export function unpackArchive(buf) {
+  const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const entries = [];
+  let off = 0;
+  const dec = new TextDecoder();
+  while (off < u8.length) {
+    const type = u8[off];
+    off += 1;
+    if (off + 4 > u8.length) break;
+    const nameLen = readLE32(u8, off);
+    off += 4;
+    if (off + nameLen + 8 > u8.length) break;
+    const name = dec.decode(u8.subarray(off, off + nameLen));
+    off += nameLen;
+    const lo = readLE32(u8, off);
+    const hi = readLE32(u8, off + 4);
+    off += 8;
+    const size = hi * 0x100000000 + lo;
+    if (type === 1) {
+      entries.push({ path: name, isDir: true, data: new Uint8Array(0) });
+    } else {
+      if (off + size > u8.length) break;
+      entries.push({ path: name, isDir: false, data: u8.subarray(off, off + size) });
+      off += size;
+    }
+  }
+  return entries;
+}
+
+// 把归档条目整理成相对路径（去掉可能存在的顶层目录前缀）
+export function topLevelName(entries, fallback = 'archive') {
+  for (const e of entries) {
+    if (!e.path) continue;
+    const seg = e.path.split('/')[0];
+    if (seg) return seg;
+  }
+  return fallback;
+}

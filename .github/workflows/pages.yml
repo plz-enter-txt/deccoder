@@ -1,0 +1,73 @@
+name: Deploy web to Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 页面是纯静态 ES module，没有构建步骤。
+      # 这里只做一次完整性校验，防止把缺文件的状态发布出去。
+      - name: Validate required assets
+        run: |
+          set -e
+          for f in index.html style.css dec-web.js dec-core.js rar5-store.mjs \
+                   vendor/fflate/fflate.mjs \
+                   vendor/7z-wasm/index.js vendor/7z-wasm/7zz.es6.js vendor/7z-wasm/7zz.wasm; do
+            if [ ! -f "web/$f" ]; then
+              echo "::error file=web/$f::missing required asset"
+              exit 1
+            fi
+          done
+          echo "all assets present"
+
+      - name: Syntax check
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check ES modules parse
+        run: |
+          for f in web/dec-core.js web/dec-web.js web/rar5-store.mjs; do
+            node --check "$f" || exit 1
+          done
+          echo "modules parse"
+
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp -r web/index.html web/style.css web/dec-web.js web/dec-core.js \
+                web/rar5-store.mjs web/vendor _site/
+          # 测试与打包依赖不进产物
+          rm -rf _site/vendor/7z-wasm/package.json
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

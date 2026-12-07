@@ -1,0 +1,82 @@
+// 互通测试：C++ 与浏览器端双向加解密（需要 ../build/deccoder）
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readHeader, decryptBody, encryptBytes, unpackArchive, sha256 } from '../dec-core.js';
+
+const BIN = process.argv[2] || '../../build/deccoder';
+const W = process.argv[3] || '/tmp/dec-interop';
+if (!existsSync(W)) mkdirSync(W, { recursive: true });
+
+let pass = 0, fail = 0;
+const log = (ok, msg) => { ok ? pass++ : fail++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); };
+const sh = (args) => execFileSync(BIN, args, { encoding: 'utf8' });
+
+for (const s of ['', 'abc', 'x'.repeat(1000)]) {
+  const mine = Buffer.from(sha256(new TextEncoder().encode(s))).toString('hex');
+  const ref = createHash('sha256').update(s).digest('hex');
+  log(mine === ref, `SHA-256("${s.slice(0, 8)}") 与 node:crypto 一致`);
+}
+
+{
+  const src = `${W}/plain.bin`;
+  const data = Buffer.alloc(200000);
+  for (let i = 0; i < data.length; i++) data[i] = (i * 31 + 7) & 0xff;
+  writeFileSync(src, data);
+  sh(['-E', src, 'p@ss中文', '互通测试', '-f']);
+  const dec = readFileSync(`${src}.dec`);
+  const h = readHeader(dec, 'p@ss中文');
+  const plain = decryptBody(dec, h);
+  log(Buffer.compare(Buffer.from(plain), data) === 0, 'C++ 加密 → 网页端解密，200KB 字节一致');
+  log(h.json.remarks === '互通测试', '头部 remarks 正确');
+}
+
+{
+  const plain = new Uint8Array(150000);
+  for (let i = 0; i < plain.length; i++) plain[i] = (i * 97 + 13) & 0xff;
+  const enc = encryptBytes(plain, { password: '网页密码', remarks: '来自浏览器', originalName: 'from-web.bin' });
+  writeFileSync(`${W}/from-web.bin.dec`, Buffer.from(enc));
+  sh(['-D', `${W}/from-web.bin.dec`, '网页密码', '-o', `${W}/restored.bin`, '-f']);
+  log(Buffer.compare(readFileSync(`${W}/restored.bin`), Buffer.from(plain)) === 0, '网页端加密 → C++ 解密，150KB 字节一致');
+  log(sh(['-R', `${W}/from-web.bin.dec`, '网页密码']).includes('来自浏览器'), 'C++ -R 读出网页端备注');
+}
+
+{
+  const enc = encryptBytes(new TextEncoder().encode('hello dec'), { originalName: 'nopw.txt' });
+  writeFileSync(`${W}/nopw.txt.dec`, Buffer.from(enc));
+  sh(['-D', `${W}/nopw.txt.dec`, '-o', `${W}/nopw-out.txt`, '-f']);
+  log(readFileSync(`${W}/nopw-out.txt`, 'utf8') === 'hello dec', '无密码：网页端加密 → C++ 解密');
+}
+
+{
+  mkdirSync(`${W}/fromcpp/sub`, { recursive: true });
+  writeFileSync(`${W}/fromcpp/x.txt`, 'xx');
+  writeFileSync(`${W}/fromcpp/sub/y.txt`, 'yy');
+  sh(['-E', `${W}/fromcpp`, 'pw', '来自C++', '-f']);
+  const h = readHeader(readFileSync(`${W}/fromcpp.dec`), 'pw');
+  log(h.json.is_archive === 1, 'C++ 归档被识别为归档');
+  const map = Object.fromEntries(
+    unpackArchive(decryptBody(readFileSync(`${W}/fromcpp.dec`), h))
+      .filter((e) => !e.isDir).map((e) => [e.path, new TextDecoder().decode(e.data)]),
+  );
+  log(map['x.txt'] === 'xx' && map['sub/y.txt'] === 'yy', 'C++ 归档在网页端正确解开');
+}
+
+{
+  sh(['-E', `${W}/plain.bin`, 'pw', 'tamper', '-f']);
+  const buf = Buffer.from(readFileSync(`${W}/plain.bin.dec`));
+  buf[buf.length - 40] ^= 0xff;
+  let code = null;
+  try { decryptBody(buf, readHeader(buf, 'pw')); } catch (e) { code = e.code; }
+  log(code === 'IntegrityFailed', '篡改一字节 → MAC 校验拒绝');
+}
+
+{
+  sh(['-E', `${W}/plain.bin`, 'rightpw', 'x', '-f']);
+  let code = null;
+  try { readHeader(readFileSync(`${W}/plain.bin.dec`), 'wrongpw'); } catch (e) { code = e.code; }
+  log(code === 'WrongPassword', '错密码 → 正确报错');
+}
+
+console.log(`\n${pass}/${pass + fail} 通过`);
+process.exitCode = fail ? 1 : 0;
