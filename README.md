@@ -1,4 +1,4 @@
-# deccoder v2.2.10
+# deccoder v2.2.11
 
 中文 | [English](README.en.md)
 
@@ -59,6 +59,43 @@
 ```
 
 头部 JSON 包含：`format`、`remarks`、`source_ip`、`original_name`、`original_size`、`original_mtime`、`encrypted_at`、`modified_at`、`cipher`、`kdf`、`body_nonce`、`check`。
+
+## 安装
+
+### 方式一：网页版（零安装）
+
+浏览器直接打开 <https://plz-enter-txt.github.io/deccoder/>，加解密都在本地完成，文件不上传。
+
+### 方式二：一键脚本
+
+**Linux / macOS**
+
+```bash
+# 从源码编译并装到 ~/.local/bin（不需要 root）
+curl -fsSL https://raw.githubusercontent.com/plz-enter-txt/deccoder/main/install.sh | bash
+
+# 装到 /usr/local/bin（需要 sudo）
+./install.sh --system
+
+# 卸载
+./install.sh --uninstall
+```
+
+**Windows**
+
+下载 [deccoder.exe](https://github.com/plz-enter-txt/deccoder/raw/main/deploy/deccoder.exe)，和 `install.bat` 放在同一目录，双击运行即可。
+脚本会把程序装到 `%LOCALAPPDATA%\Programs\deccoder` 并加入用户 PATH，不需要管理员权限。
+
+### 方式三：预编译包
+
+- **Arch 系**：`sudo pacman -U deccoder-<版本>-1-x86_64.pkg.tar.zst`
+- **Windows**：直接下载 `deccoder.exe` 运行，或按上面的 `install.bat` 安装
+
+### 方式四：从源码编译
+
+见下方「编译」章节。
+
+> AUR 包（`deccoder`）目前暂未发布——AUR 官方正在临时关闭新账户注册。PKGBUILD 已备在仓库的 `deccoder-aur/` 目录，注册恢复后可直接提交。
 
 ## 编译
 
@@ -231,6 +268,12 @@ deccoder/
 ├── CMakeLists.txt
 ├── README.md
 ├── README.en.md
+├── install.sh         Linux / macOS 安装脚本
+├── install.bat        Windows 安装脚本
+├── scripts/
+│   └── build-win.sh   交叉编译 Windows 版
+├── deploy/            预编译产物（Linux / Windows）
+├── web/               浏览器版（零构建静态站点）
 └── src/
     ├── main.cpp        入口与子命令
     ├── crypto.h/.cpp   SHA-256、ChaCha20、HMAC-SHA256、Base64、KDF

@@ -197,7 +197,7 @@ static std::string readLine(const std::string &prompt, bool hide = false)
     return buf;
 }
 
-static const char *kVersion = "2.2.10";
+static const char *kVersion = "2.2.11";
 static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath = "", bool verify = false);
 static int doWizard();
 

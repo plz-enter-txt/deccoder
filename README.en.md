@@ -1,4 +1,4 @@
-# deccoder v2.2.10
+# deccoder v2.2.11
 
 [中文文档](README.md) | English
 
@@ -63,6 +63,48 @@ against tampering.
 
 The header JSON holds `format`, `remarks`, `source_ip`, `original_name`, `original_size`,
 `original_mtime`, `encrypted_at`, `modified_at`, `cipher`, `kdf`, `body_nonce` and `check`.
+
+## Installation
+
+### Option 1: Web version (nothing to install)
+
+Open <https://plz-enter-txt.github.io/deccoder/> in your browser. Encryption and decryption
+happen entirely on your machine; no file is uploaded.
+
+### Option 2: One-line script
+
+**Linux / macOS**
+
+```bash
+# Build from source and install to ~/.local/bin (no root needed)
+curl -fsSL https://raw.githubusercontent.com/plz-enter-txt/deccoder/main/install.sh | bash
+
+# Install to /usr/local/bin (requires sudo)
+./install.sh --system
+
+# Uninstall
+./install.sh --uninstall
+```
+
+**Windows**
+
+Download [deccoder.exe](https://github.com/plz-enter-txt/deccoder/raw/main/deploy/deccoder.exe),
+put it next to `install.bat`, and double-click the batch file. It installs to
+`%LOCALAPPDATA%\Programs\deccoder`, adds that directory to your user PATH,
+and needs no administrator rights.
+
+### Option 3: Prebuilt packages
+
+- **Arch-based**: `sudo pacman -U deccoder-<version>-1-x86_64.pkg.tar.zst`
+- **Windows**: download `deccoder.exe` and run it, or use `install.bat` as above
+
+### Option 4: Build from source
+
+See the "Building" section below.
+
+> The AUR package (`deccoder`) is not published yet — the AUR is temporarily closing new
+> account registrations. The PKGBUILD is ready under `deccoder-aur/` and can be submitted
+> once registration reopens.
 
 ## Building
 
@@ -275,6 +317,12 @@ deccoder/
 ├── CMakeLists.txt
 ├── README.md
 ├── README.en.md
+├── install.sh        Linux / macOS installer
+├── install.bat       Windows installer
+├── scripts/
+│   └── build-win.sh  cross-compile the Windows build
+├── deploy/           prebuilt binaries (Linux / Windows)
+├── web/              browser version (zero-build static site)
 └── src/
     ├── main.cpp        entry point and subcommands
     ├── crypto.h/.cpp   SHA-256, ChaCha20, HMAC-SHA256, Base64, KDF
