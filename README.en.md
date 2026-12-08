@@ -88,15 +88,16 @@ curl -fsSL https://raw.githubusercontent.com/plz-enter-txt/deccoder/main/install
 
 **Windows**
 
-Download [deccoder.exe](https://github.com/plz-enter-txt/deccoder/raw/main/deploy/deccoder.exe),
+Download `deccoder-<version>-windows-x86_64.exe` from
+[Releases](https://github.com/plz-enter-txt/deccoder/releases/latest),
 put it next to `install.bat`, and double-click the batch file. It installs to
 `%LOCALAPPDATA%\Programs\deccoder`, adds that directory to your user PATH,
 and needs no administrator rights.
 
 ### Option 3: Prebuilt packages
 
-- **Arch-based**: `sudo pacman -U deccoder-<version>-1-x86_64.pkg.tar.zst`
-- **Windows**: download `deccoder.exe` and run it, or use `install.bat` as above
+- **Arch-based**: grab `deccoder-<version>-1-x86_64.pkg.tar.zst` from [Releases](https://github.com/plz-enter-txt/deccoder/releases/latest) and run `sudo pacman -U <file>`
+- **Windows**: download `deccoder-<version>-windows-x86_64.exe` from [Releases](https://github.com/plz-enter-txt/deccoder/releases/latest) and run it, or use `install.bat` as above
 
 ### Option 4: Build from source
 

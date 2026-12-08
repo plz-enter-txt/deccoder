@@ -83,13 +83,13 @@ curl -fsSL https://raw.githubusercontent.com/plz-enter-txt/deccoder/main/install
 
 **Windows**
 
-下载 [deccoder.exe](https://github.com/plz-enter-txt/deccoder/raw/main/deploy/deccoder.exe)，和 `install.bat` 放在同一目录，双击运行即可。
+从 [Releases](https://github.com/plz-enter-txt/deccoder/releases/latest) 下载 `deccoder-<版本>-windows-x86_64.exe`，和 `install.bat` 放在同一目录，双击运行即可。
 脚本会把程序装到 `%LOCALAPPDATA%\Programs\deccoder` 并加入用户 PATH，不需要管理员权限。
 
 ### 方式三：预编译包
 
-- **Arch 系**：`sudo pacman -U deccoder-<版本>-1-x86_64.pkg.tar.zst`
-- **Windows**：直接下载 `deccoder.exe` 运行，或按上面的 `install.bat` 安装
+- **Arch 系**：从 [Releases](https://github.com/plz-enter-txt/deccoder/releases/latest) 下载 `deccoder-<版本>-1-x86_64.pkg.tar.zst`，然后 `sudo pacman -U <文件名>`
+- **Windows**：从 [Releases](https://github.com/plz-enter-txt/deccoder/releases/latest) 下载 `deccoder-<版本>-windows-x86_64.exe` 直接运行，或按上面的 `install.bat` 安装
 
 ### 方式四：从源码编译
 
