@@ -1,4 +1,4 @@
-# deccoder v2.2.11
+# deccoder v2.3.0
 
 [中文文档](README.md) | English
 
@@ -28,7 +28,7 @@ against tampering.
 |-------|----------------------|
 | Key derivation | SHA-256, 100 000 iterations (`password + salt + counter`) |
 | Header encryption | ChaCha20, 20 rounds, independent nonce |
-| Body encryption | ChaCha20, 20 rounds, key derived again from the header key, independent nonce |
+| Body encryption | **ChaCha20** (20 rounds, default) or **AES-256-CTR**, selectable; both derive the key again from the header key, each with its own nonce |
 | File authentication | HMAC-SHA256 (encrypt-then-MAC), covering the preamble, encrypted header and encrypted body |
 | Password check | A `check` field in the header (SHA-256 prefix of the derived key) distinguishes a wrong password from a corrupted file |
 | Salt / nonce | Randomly generated on every encryption (16-byte salt, 12-byte nonce) |
@@ -46,7 +46,8 @@ against tampering.
 │ Flags                        (1 byte)    │
 │    bit0: header encrypted                │
 │    bit1: password required               │
-│ Reserved                     (1 byte)    │
+│ Body cipher                  (1 byte)    │
+│    0: ChaCha20  1: AES-256-CTR            │
 │ Header length                (4 bytes)   │
 │ Reserved                     (4 bytes)   │
 ├──────────────────────────────────────────┤
@@ -197,7 +198,7 @@ It asks one question at a time so you cannot get the arguments wrong:
 ### Encrypting `-E`
 
 ```bash
-deccoder -E <path> [password] [remarks] [-f] [-r] [-o <output>] [--verify]
+deccoder -E <path> [password] [remarks] [-f] [-r] [-o <output>] [--verify] [-c <cipher>]
 ```
 
 - `<path>` may be a file or a directory; a directory is packed recursively and encrypted as a single archive.
@@ -206,6 +207,7 @@ deccoder -E <path> [password] [remarks] [-f] [-r] [-o <output>] [--verify]
 - `-f, --force` overwrites an existing `.dec`.
 - `-r, --remove` deletes the source file or directory after a successful encryption.
 - `-o, --output` chooses where to write: an existing directory or a path ending in `/` keeps the original name; anything else is taken as the full target filename. For a folder input, `-o` is always treated as a directory.
+- `-c, --cipher` picks the body cipher: `chacha20` (default — fast in software, no hardware support needed) or `aes-256-ctr` (faster on CPUs with AES-NI). Short form `-c aes` works too. The algorithm id is stored in byte 8 of the file header, so decryption detects it automatically.
 - `--verify` decrypts the output right after writing and compares it byte-for-byte with the source; on mismatch the output is discarded and an error is reported. Roughly doubles the time, but catches the case where the program reports success while the bytes on disk are wrong (some FUSE / network mounts mix pages when overwriting large files). Recommended for important data or uncertain storage.
 
 ```bash

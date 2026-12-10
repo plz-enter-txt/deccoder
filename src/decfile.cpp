@@ -103,6 +103,9 @@ namespace dec {
             case DecError::IntegrityFailed:
                 return tr("文件已被篡改或损坏 (MAC 校验失败)",
                           "File has been tampered with or is corrupted (MAC verification failed)");
+            case DecError::UnknownCipher:
+                return tr("文件使用的加密算法不被当前版本支持，请升级 deccoder",
+                          "The file uses an encryption algorithm this version does not support; please upgrade deccoder");
         }
         return tr("未知错误", "Unknown error");
     }
@@ -119,12 +122,16 @@ namespace dec {
         return base64Encode(k.data(), 8);
     }
 
-    static void buildPre(uint8_t pre[16], uint8_t flags, uint32_t headerLen) {
+    static void buildPre(uint8_t pre[16], uint8_t flags, uint32_t headerLen,
+                         CipherId cipher = CipherId::ChaCha20) {
         std::memset(pre, 0, 16);
         std::memcpy(pre, "DECF", 4);
         pre[4] = kFormatVersion & 0xFF;
         pre[5] = (kFormatVersion >> 8) & 0xFF;
         pre[6] = flags;
+        // pre[7] 原本是保留字节且恒为 0；这里复用它记录正文算法编号，
+        // 因此 ChaCha20 必须对应 0，才能与旧版本文件完全兼容。
+        pre[7] = (uint8_t)cipher;
         pre[8] = headerLen & 0xFF;
         pre[9] = (headerLen >> 8) & 0xFF;
         pre[10] = (headerLen >> 16) & 0xFF;
@@ -145,6 +152,11 @@ namespace dec {
         out.version = ver;
 
         uint8_t flags = pre[6];
+        // pre[7] 是算法编号。旧文件该字节恒为 0，正好等于 ChaCha20。
+        if (!cipherFromId(pre[7], out.cipher)) {
+            // 未知编号：文件用了当前版本不认识的算法
+            return DecError::UnknownCipher;
+        }
         uint32_t headerLen = (uint32_t)pre[8] | ((uint32_t)pre[9] << 8) |
         ((uint32_t)pre[10] << 16) | ((uint32_t)pre[11] << 24);
         if (headerLen < 32 || headerLen > (64u << 20)) return DecError::NotDecFile;
@@ -361,7 +373,8 @@ namespace dec {
 
         Nonce12 bn12;
         std::memcpy(bn12.data(), bn.data(), 12);
-        ChaCha20 cc(bodyKey(h.key), bn12, 1);
+        std::unique_ptr<StreamCipher> cc =
+            makeCipher(h.cipher, bodyKey(h.key), bn12, 1);
 
         std::vector<char> b1(64 * 1024), b2(64 * 1024);
         uint64_t remain = cipherLen;
@@ -376,7 +389,7 @@ namespace dec {
                 err = tr("源文件与产物长度不一致", "Source and output differ in length");
                 return false;
             }
-            cc.xorData((uint8_t*)b1.data(), (size_t)got);
+            cc->xorData((uint8_t*)b1.data(), (size_t)got);
             if (std::memcmp(b1.data(), b2.data(), (size_t)got) != 0) {
                 err = tr("产物内容与源文件不一致（写入端可能出错）",
                          "Output content does not match the source (the write path is suspect)");
@@ -398,7 +411,7 @@ namespace dec {
     bool encryptFile(const fs::path& src, const fs::path& dst,
                      const std::string& password, const std::string& remarks,
                      bool is_archive, std::string& err,
-                     ProgressCb progressCb, bool verifyAfterWrite) {
+                     ProgressCb progressCb, bool verifyAfterWrite, CipherId cipher) {
         std::error_code ec;
         uintmax_t size = fs::file_size(src, ec);
         if (ec) { err = tr("无法读取源文件大小: ", "Cannot read source file size: ") + ec.message(); return false; }
@@ -417,7 +430,7 @@ namespace dec {
         h.set("original_mtime", fileTimeIso(src));
         h.set("encrypted_at",  nowIso());
         h.set("modified_at",   nowIso());
-        h.set("cipher",        "chacha20");
+        h.set("cipher",        cipherName(cipher));
         h.set("kdf",           "sha256-iter");
         h.set("body_nonce",    base64Encode(bNonce));
         h.set("check",         checkOf(key));
@@ -449,7 +462,7 @@ namespace dec {
         uint8_t flags = kFlagHeaderEncrypted;
         if (!password.empty()) flags |= kFlagHasPassword;
         uint8_t pre[16];
-        buildPre(pre, flags, (uint32_t)hblock.size());
+        buildPre(pre, flags, (uint32_t)hblock.size(), cipher);
 
         out.write((const char*)pre, 16);
         out.write((const char*)hblock.data(), (std::streamsize)hblock.size());
@@ -461,7 +474,8 @@ namespace dec {
 
         Nonce12 bn;
         std::memcpy(bn.data(), bNonce.data(), 12);
-        ChaCha20 bc(bodyKey(key), bn, 1);
+        std::unique_ptr<StreamCipher> bc =
+            makeCipher(cipher, bodyKey(key), bn, 1);
 
         std::ifstream in(src, std::ios::binary);
         if (!in) { out.close(); fs::remove(tmp); err = tr("无法打开源文件", "Cannot open source file"); return false; }
@@ -472,7 +486,7 @@ namespace dec {
             in.read(buf.data(), (std::streamsize)buf.size());
             std::streamsize n = in.gcount();
             if (n <= 0) break;
-            bc.xorData((uint8_t*)buf.data(), (size_t)n);
+            bc->xorData((uint8_t*)buf.data(), (size_t)n);
             out.write(buf.data(), n);
             hmac.update(buf.data(), (size_t)n);
 
@@ -564,7 +578,8 @@ namespace dec {
 
                          Nonce12 bn;
                          std::memcpy(bn.data(), bNonce.data(), 12);
-                         ChaCha20 cc(bodyKey(h.key), bn, 1);
+                         std::unique_ptr<StreamCipher> cc =
+                             makeCipher(h.cipher, bodyKey(h.key), bn, 1);
 
                          in.clear();
                          in.seekg((std::streamoff)h.bodyOffset, std::ios::beg);
@@ -581,7 +596,7 @@ namespace dec {
                              size_t toRead = (size_t)std::min<uint64_t>(remain, buf.size());
                              in.read(buf.data(), toRead);
                              if (in.gcount() <= 0) break;
-                             cc.xorData((uint8_t*)buf.data(), toRead);
+                             cc->xorData((uint8_t*)buf.data(), toRead);
                              out.write(buf.data(), toRead);
                              remain -= toRead;
 
@@ -638,7 +653,8 @@ namespace dec {
                                               uint8_t flags = kFlagHeaderEncrypted;
                                               if (h.hasPassword) flags |= kFlagHasPassword;
                                               uint8_t pre[16];
-                                              buildPre(pre, flags, (uint32_t)hblock.size());
+                                              // 改头不改正文，算法必须沿用原文件里的记录
+                                              buildPre(pre, flags, (uint32_t)hblock.size(), h.cipher);
 
                                               out.write((const char*)pre, 16);
                                               out.write((const char*)hblock.data(), (std::streamsize)hblock.size());

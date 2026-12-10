@@ -197,8 +197,8 @@ static std::string readLine(const std::string &prompt, bool hide = false)
     return buf;
 }
 
-static const char *kVersion = "2.2.11";
-static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath = "", bool verify = false);
+static const char *kVersion = "2.3.0";
+static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath = "", bool verify = false, CipherId cipher = CipherId::ChaCha20);
 static int doWizard();
 
 // ---------------- 进度条 ----------------
@@ -348,6 +348,7 @@ static void printOpHelp(char op)
                 "                         加密文件夹时 -o 一律视为输出目录\n"
                 "    --verify             写完后立即解密一遍与源比对，不一致则删掉产物并报错\n"
                 "                         （耗时约翻倍，重要文件或可疑存储建议开启）\n"
+                "    -c, --cipher <算法>  正文加密算法：chacha20（默认）或 aes-256-ctr\n"
                 "位置参数:\n"
                 "    <路径>   要加密的文件或文件夹\n"
                 "    <密码>   可选，加密密码\n"
@@ -362,6 +363,7 @@ static void printOpHelp(char op)
                 "    --verify             Decrypt the output right away and compare with the source;\n"
                 "                         on mismatch the output is discarded and an error is reported\n"
                 "                         (roughly doubles the time; worth it for important files)\n"
+                "    -c, --cipher <name>  Body cipher: chacha20 (default) or aes-256-ctr\n"
                 "Arguments:\n"
                 "    <path>     File or folder to encrypt\n"
                 "    <password> Optional, encryption password\n"
@@ -519,11 +521,11 @@ static int doWizard()
 
     std::cout << T("\n开始处理...\n\n", "\nProcessing...\n\n");
     std::vector<std::string> pos = {path.string(), password, remarks};
-    return doEncrypt(pos, force, remove_source, "");
+    return doEncrypt(pos, force, remove_source, "", false, CipherId::ChaCha20);
 }
 
 // ---------------- 操作：加密 ----------------
-static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath, bool verify)
+static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath, bool verify, CipherId cipher)
 {
     if (pos.empty()) {
         std::cerr << T("错误: 参数不足，需要 <路径> (使用 -E -h 获取帮助)\n",
@@ -609,7 +611,7 @@ static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remov
             return 1;
         }
 
-        bool ok = encryptFile(tmpArchive, dst, password, remarks, true, err, progressCallback, verify);
+        bool ok = encryptFile(tmpArchive, dst, password, remarks, true, err, progressCallback, verify, cipher);
         fs::remove(tmpArchive);
 
         if (ok) {
@@ -629,7 +631,7 @@ static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remov
         // 普通文件
         std::string err;
         // 调用加密，传入进度条回调
-        if (encryptFile(path, dst, password, remarks, false, err, progressCallback, verify)) {
+        if (encryptFile(path, dst, password, remarks, false, err, progressCallback, verify, cipher)) {
             std::cout << T("[完成] ", "[Done] ") << path.string() << " -> " << dst.string() << "\n";
             if (remove_source) {
                 std::error_code rm_ec;
@@ -921,6 +923,7 @@ int main(int argc, char **argv)
     bool help = false, version = false;
     bool force = false, jsonOut = false, edit = false, remove_source = false;
     bool verify = false;
+    CipherId cipher = CipherId::ChaCha20;
     bool hasRemarks = false, hasIp = false;
     std::string remarks, ip, outPath;
     std::vector<std::string> pos;
@@ -937,6 +940,19 @@ int main(int argc, char **argv)
         else if (a == "-f" || a == "--force") { force = true; }
         else if (a == "-r" || a == "--remove") { remove_source = true; }
         else if (a == "--verify") { verify = true; }
+        else if (a == "-c" || a == "--cipher") {
+            if (i + 1 >= argc) {
+                std::cerr << T("错误: --cipher 缺少参数（可选 chacha20 / aes-256-ctr）\n",
+                               "Error: --cipher requires an argument (chacha20 / aes-256-ctr)\n");
+                return 1;
+            }
+            const char* v = argv[++i];
+            if (!cipherFromName(v, cipher)) {
+                std::cerr << T("错误: 不支持的算法 ", "Error: Unsupported cipher ") << v
+                          << T("（可用: chacha20, aes-256-ctr）\n", " (available: chacha20, aes-256-ctr)\n");
+                return 1;
+            }
+        }
         else if (a == "--json") { jsonOut = true; }
         else if (a == "-e" || a == "--edit") { edit = true; }
         else if (a == "--remarks") {
@@ -968,7 +984,7 @@ int main(int argc, char **argv)
 
     switch (op) {
         case 'W': return doWizard();
-        case 'E': return doEncrypt(pos, force, remove_source, outPath, verify);
+        case 'E': return doEncrypt(pos, force, remove_source, outPath, verify, cipher);
         case 'U': return doDecrypt(pos, force, outPath);
         case 'R': return doReadHead(pos, jsonOut);
         case 'M': return doModifyHead(pos, hasRemarks, remarks, hasIp, ip, edit);

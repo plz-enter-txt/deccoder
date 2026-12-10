@@ -21,7 +21,8 @@ namespace dec {
         WrongPassword,
         BadHeader,
         IoError,
-        IntegrityFailed
+        IntegrityFailed,
+        UnknownCipher
     };
 
     const char* decErrorText(DecError e);
@@ -36,6 +37,7 @@ namespace dec {
         uint64_t    headerLen = 0;
         uint64_t    bodyOffset = 0;
         uint32_t    version = 1;
+        CipherId    cipher = CipherId::ChaCha20;   // 正文算法，来自 pre[7]
     };
 
     DecError readHeader(const std::filesystem::path& p, const std::string& password, HeaderInfo& out);
@@ -59,7 +61,8 @@ namespace dec {
                      bool is_archive,
                      std::string& err,
                      ProgressCb progressCb = nullptr,
-                     bool verifyAfterWrite = false);
+                     bool verifyAfterWrite = false,
+                     CipherId cipher = CipherId::ChaCha20);
 
     DecError decryptBody(const std::filesystem::path& src,
                          const HeaderInfo& h,

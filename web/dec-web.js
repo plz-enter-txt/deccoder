@@ -23,7 +23,7 @@ const I18N = {
     chooseFolder: '选择文件夹', orText: '或',
     password: '密码', passwordHint: '留空表示不设密码',
     passwordConfirm: '确认密码', remarks: '备注',
-    archiveFormat: '解密后打包为', start: '开始',
+    archiveFormat: '解密后打包为', cipher: '加密算法', start: '开始',
     working: '处理中…', done: '完成', failed: '失败',
     noInput: '请先选择文件', pwMismatch: '两次输入的密码不一致',
     chooseDecFiles: '选择 .dec 文件',
@@ -44,7 +44,7 @@ const I18N = {
     chooseFolder: 'Choose folder', orText: 'or',
     password: 'Password', passwordHint: 'Leave empty for no password',
     passwordConfirm: 'Confirm password', remarks: 'Remarks',
-    archiveFormat: 'Pack decrypted folder as', start: 'Start',
+    archiveFormat: 'Pack decrypted folder as', cipher: 'Cipher', start: 'Start',
     working: 'Working…', done: 'Done', failed: 'Failed',
     noInput: 'Pick some files first', pwMismatch: 'Passwords do not match',
     chooseDecFiles: 'Choose .dec files',
@@ -68,6 +68,7 @@ const state = {
   picked: [],          // 加密用：{ file, path }
   decFiles: [],        // 解密用：File[]
   format: 'zip',
+  cipher: 'chacha20',
   busy: false,
 };
 
@@ -127,6 +128,7 @@ function render() {
   $('lbl-password-read').textContent = t('password');
   $('lbl-remarks').textContent = t('remarks');
   $('lbl-format').textContent = t('archiveFormat');
+  $('lbl-cipher').textContent = t('cipher');
   $('btn-start').textContent = t('start');
   $('local-note').textContent = t('localOnly');
   $('read-hint').textContent = t('readHint');
@@ -214,7 +216,7 @@ async function doEncrypt() {
       await nextFrame();
       const plain = await readFile(file);
       const enc = encryptBytes(plain, {
-        password, remarks,
+        password, remarks, cipher: state.cipher,
         originalName: file.name,
         originalMtime: new Date(file.lastModified).toISOString().replace(/\.\d{3}Z$/, 'Z'),
       });
@@ -261,7 +263,7 @@ async function doEncrypt() {
 
       const packed = packArchive(entries);
       const enc = encryptBytes(packed, {
-        password, remarks,
+        password, remarks, cipher: state.cipher,
         originalName: `${archiveName}.tmp`,
         isArchive: true,
       });
@@ -467,6 +469,10 @@ function wire() {
 
   document.querySelectorAll('input[name="fmt"]').forEach((r) => {
     r.addEventListener('change', () => { state.format = r.value; });
+  });
+
+  document.querySelectorAll('input[name="cipher"]').forEach((r) => {
+    r.addEventListener('change', () => { state.cipher = r.value; });
   });
 
   // 拖放

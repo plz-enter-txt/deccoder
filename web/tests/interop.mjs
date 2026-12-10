@@ -84,5 +84,38 @@ for (const s of ['', 'abc', 'x'.repeat(1000)]) {
   log(code === 'WrongPassword', '错密码 → 正确报错');
 }
 
+// ---- 7. AES-256-CTR 互通（C++ <-> 网页）----
+{
+  const src = `${W}/aes.bin`;
+  const data = Buffer.alloc(400000);
+  for (let i = 0; i < data.length; i++) data[i] = (i * 23 + 9) & 0xff;
+  writeFileSync(src, data);
+
+  // C++ 用 AES 加密
+  sh(['-E', src, 'aespw', 'aes-test', '-c', 'aes-256-ctr', '-f']);
+  const dec = readFileSync(`${src}.dec`);
+  const h = readHeader(dec, 'aespw');
+  log(h.cipherId === 1, 'C++ AES 文件：网页端识别出 aes-256-ctr');
+  const plain = decryptBody(dec, h);
+  log(Buffer.compare(Buffer.from(plain), data) === 0, 'C++ AES → 网页端解密，400KB 一致');
+
+  // 网页端用 AES 加密
+  const enc = encryptBytes(new Uint8Array(data), {
+    password: 'webpw2', remarks: 'web-aes', originalName: 'web-aes.bin', cipher: 'aes-256-ctr',
+  });
+  writeFileSync(`${W}/web-aes.dec`, Buffer.from(enc));
+  sh(['-D', `${W}/web-aes.dec`, 'webpw2', '-o', `${W}/web-aes-out.bin`, '-f']);
+  log(Buffer.compare(readFileSync(`${W}/web-aes-out.bin`), data) === 0,
+      '网页端 AES → C++ 解密，400KB 一致');
+
+  // 旧文件（pre[7]=0）仍按 ChaCha20 处理
+  sh(['-E', src, 'oldpw', 'old', '-f']);
+  const oldBuf = readFileSync(`${src}.dec`);
+  log(oldBuf[7] === 0, '默认算法写入 pre[7] = 0（旧文件兼容）');
+  const oh = readHeader(oldBuf, 'oldpw');
+  log(oh.cipherId === 0, '旧文件被识别为 ChaCha20');
+  log(Buffer.compare(Buffer.from(decryptBody(oldBuf, oh)), data) === 0, '旧文件解密一致');
+}
+
 console.log(`\n${pass}/${pass + fail} 通过`);
 process.exitCode = fail ? 1 : 0;
