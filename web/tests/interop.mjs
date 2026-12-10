@@ -1,9 +1,9 @@
 // 互通测试：C++ 与浏览器端双向加解密（需要 ../build/deccoder）
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
-import { readHeader, decryptBody, encryptBytes, unpackArchive, sha256 } from '../dec-core.js';
+import { createHash } from 'node:crypto';
+import { readHeader, decryptBody, encryptBytes, unpackArchive, sha256, randomBytes } from '../dec-core.js';
 
 // 二进制路径按调用者的当前工作目录解析，本地与 CI 都能work
 const BIN = resolve(process.argv[2] || '../build/deccoder');
@@ -115,6 +115,44 @@ for (const s of ['', 'abc', 'x'.repeat(1000)]) {
   const oh = readHeader(oldBuf, 'oldpw');
   log(oh.cipherId === 0, '旧文件被识别为 ChaCha20');
   log(Buffer.compare(Buffer.from(decryptBody(oldBuf, oh)), data) === 0, '旧文件解密一致');
+}
+
+// ---- 8. 压缩互通 ----
+{
+  // 造一个高度可压缩的文本文件
+  const lines = [];
+  for (let i = 0; i < 5000; i++) lines.push(`line ${i}: the quick brown fox jumps over the lazy dog`);
+  const text = lines.join('\n') + '\n';
+  const data = Buffer.from(text, 'utf8');
+  const src = `${W}/compressible.txt`;
+  writeFileSync(src, data);
+
+  sh(['-E', src, 'zpw', 'ztest', '--compress', '-f']);
+  const dec = readFileSync(`${src}.dec`);
+  const noComp = dec.length;
+
+  // 与不压缩对比
+  sh(['-E', src, 'zpw', 'ztest', '-o', `${W}/plain.dec`, '-f']);
+  const plainSize = readFileSync(`${W}/plain.dec`).length;
+
+  log(noComp < plainSize, `--compress 确实缩小体积（${plainSize} -> ${noComp}）`);
+
+  const h = readHeader(dec, 'zpw');
+  log(h.compressed === true, '网页端读到压缩标记');
+  const out = decryptBody(dec, h);
+  log(Buffer.compare(Buffer.from(out), data) === 0, 'C++ 压缩 → 网页端解开，内容一致');
+
+  // 不可压缩数据应自动回退为不压缩
+  const rnd = `${W}/random.bin`;
+  // 必须用真正的随机数据：线性同余生成的字节流其实高度可压缩，
+  // 拿它测"不可压缩"会得到假失败。
+  const rbuf = randomBytes(200000);
+  writeFileSync(rnd, rbuf);
+  sh(['-E', rnd, 'zpw', 'z', '--compress', '-f']);
+  const rh = readHeader(readFileSync(`${rnd}.dec`), 'zpw');
+  log(rh.compressed === false, '不可压缩数据自动放弃压缩');
+  log(Buffer.compare(Buffer.from(decryptBody(readFileSync(`${rnd}.dec`), rh)), rbuf) === 0,
+      '随机数据往返一致');
 }
 
 console.log(`\n${pass}/${pass + fail} 通过`);

@@ -43,7 +43,7 @@ echo "输出:   $OUTABS"
 # -static：把 libgcc/libstdc++ 一并静态链接，
 # 否则目标机器缺少 libstdc++-6.dll / libgcc_s_seh-1.dll 时会启动失败。
 "$CXX" -std=c++17 -O2 -Wall -Wextra \
-    src/main.cpp src/crypto.cpp src/json.cpp src/decfile.cpp src/util.cpp \
+    src/main.cpp src/crypto.cpp src/compress.cpp src/json.cpp src/decfile.cpp src/util.cpp \
     -o "$OUTABS" -lws2_32 -static
 
 # 校验产物确实是 Windows PE，而不是误用原生编译器产出的 ELF

@@ -12,6 +12,8 @@ namespace dec {
 
     inline constexpr uint8_t kFlagHeaderEncrypted = 0x01;
     inline constexpr uint8_t kFlagHasPassword     = 0x02;
+    // 正文在加密前做过 DEFLATE 压缩。旧文件该位恒为 0，不影响兼容。
+    inline constexpr uint8_t kFlagCompressed      = 0x04;
 
     enum class DecError {
         Ok = 0,
@@ -38,6 +40,7 @@ namespace dec {
         uint64_t    bodyOffset = 0;
         uint32_t    version = 1;
         CipherId    cipher = CipherId::ChaCha20;   // 正文算法，来自 pre[7]
+        bool        compressed = false;            // 正文是否经 DEFLATE 压缩
     };
 
     DecError readHeader(const std::filesystem::path& p, const std::string& password, HeaderInfo& out);
@@ -62,7 +65,8 @@ namespace dec {
                      std::string& err,
                      ProgressCb progressCb = nullptr,
                      bool verifyAfterWrite = false,
-                     CipherId cipher = CipherId::ChaCha20);
+                     CipherId cipher = CipherId::ChaCha20,
+                     int compressLevel = 0);
 
     DecError decryptBody(const std::filesystem::path& src,
                          const HeaderInfo& h,

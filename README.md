@@ -1,4 +1,4 @@
-# deccoder v2.3.0
+# deccoder v2.4.0
 
 中文 | [English](README.en.md)
 
@@ -43,6 +43,7 @@
 │ 标志位                   (1 字节)         │
 │    bit0: 头部已加密                       │
 │    bit1: 需要密码                         │
+│    bit2: 正文已压缩                       │
 │ 正文算法                 (1 字节)         │
 │    0: ChaCha20  1: AES-256-CTR            │
 │ 头部长度                 (4 字节)         │
@@ -113,7 +114,7 @@ cmake --build . -j
 
 ### 直接编译
 g++ -std=c++17 -O2 -Wall -Wextra \
-    src/main.cpp src/crypto.cpp src/json.cpp src/decfile.cpp src/util.cpp \
+    src/main.cpp src/crypto.cpp src/compress.cpp src/json.cpp src/decfile.cpp src/util.cpp \
     -o deccoder
  
 #### 交叉编译 Windows 版（在 Linux 上）
@@ -129,7 +130,7 @@ sudo pacman -S mingw-w64-gcc
 
 # 或手动执行
 x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra \
-    src/main.cpp src/crypto.cpp src/json.cpp src/decfile.cpp src/util.cpp \
+    src/main.cpp src/crypto.cpp src/compress.cpp src/json.cpp src/decfile.cpp src/util.cpp \
     -o deccoder.exe -lws2_32 -static
 ```
 
@@ -168,7 +169,7 @@ deccoder -W
 
 ### 加密 `-E`
 
-deccoder -E <路径> [密码] [备注] [-f] [-r] [-o <输出>] [--verify] [-c <算法>]
+deccoder -E <路径> [密码] [备注] [-f] [-r] [-o <输出>] [--verify] [-c <算法>] [-z [级别]]
  
 - `<路径>` 可以是文件或目录，目录会**递归**打包后整体加密。
 - 已存在的 `.dec` 文件默认跳过，避免重复加密。
@@ -176,6 +177,7 @@ deccoder -E <路径> [密码] [备注] [-f] [-r] [-o <输出>] [--verify] [-c <�
 - `-f, --force` 覆盖已存在的 `.dec` 文件。
 - `-r, --remove` 加密成功后删除源文件 / 源目录。
 - `-o, --output` 指定输出位置：给已存在的目录或以 `/` 结尾的路径，则写入该目录并保留原文件名；给别的路径则当作完整文件名。加密文件夹时 `-o` 一律视为输出目录。
+- `-z, --compress [级别]` 加密前先用 DEFLATE 压缩正文（级别 1-9，默认 6）。只对确实能压小的数据生效——压缩后没省下 8 字节以上就自动放弃，不会让文件反而变大。适合文本、源码、日志、数据库导出等；照片、视频、压缩包本身已经压过，加这个选项基本没收益。
 - `-c, --cipher` 选择正文加密算法：`chacha20`（默认，软件实现快、无需硬件支持）或 `aes-256-ctr`（有 AES-NI 的机器上更快）。可用短写 `-c aes`。算法编号记录在文件头第 8 字节，解密时自动识别，不需要手动指定。
 - `--verify` 写完立即把产物解密一遍与源文件逐字节比对，不一致就删掉产物并报错。耗时约翻倍，但能挡住「程序说成功、磁盘上其实是坏的」这种情况（某些 FUSE / 网络挂载点在覆盖大文件时会出现页级数据混合）。重要文件或不确定的存储建议开启。
 

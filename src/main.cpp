@@ -197,8 +197,8 @@ static std::string readLine(const std::string &prompt, bool hide = false)
     return buf;
 }
 
-static const char *kVersion = "2.3.0";
-static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath = "", bool verify = false, CipherId cipher = CipherId::ChaCha20);
+static const char *kVersion = "2.4.0";
+static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath = "", bool verify = false, CipherId cipher = CipherId::ChaCha20, int compressLevel = 0);
 static int doWizard();
 
 // ---------------- 进度条 ----------------
@@ -349,6 +349,8 @@ static void printOpHelp(char op)
                 "    --verify             写完后立即解密一遍与源比对，不一致则删掉产物并报错\n"
                 "                         （耗时约翻倍，重要文件或可疑存储建议开启）\n"
                 "    -c, --cipher <算法>  正文加密算法：chacha20（默认）或 aes-256-ctr\n"
+                "    -z, --compress [级别] 加密前先 DEFLATE 压缩（级别 1-9，默认 6）\n"
+                "                         仅对可压缩数据生效，压不动时自动跳过\n"
                 "位置参数:\n"
                 "    <路径>   要加密的文件或文件夹\n"
                 "    <密码>   可选，加密密码\n"
@@ -364,6 +366,8 @@ static void printOpHelp(char op)
                 "                         on mismatch the output is discarded and an error is reported\n"
                 "                         (roughly doubles the time; worth it for important files)\n"
                 "    -c, --cipher <name>  Body cipher: chacha20 (default) or aes-256-ctr\n"
+                "    -z, --compress [lvl] Compress with DEFLATE before encrypting (level 1-9, default 6)\n"
+                "                         Only applied when it actually helps\n"
                 "Arguments:\n"
                 "    <path>     File or folder to encrypt\n"
                 "    <password> Optional, encryption password\n"
@@ -521,11 +525,11 @@ static int doWizard()
 
     std::cout << T("\n开始处理...\n\n", "\nProcessing...\n\n");
     std::vector<std::string> pos = {path.string(), password, remarks};
-    return doEncrypt(pos, force, remove_source, "", false, CipherId::ChaCha20);
+    return doEncrypt(pos, force, remove_source, "", false, CipherId::ChaCha20, 0);
 }
 
 // ---------------- 操作：加密 ----------------
-static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath, bool verify, CipherId cipher)
+static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath, bool verify, CipherId cipher, int compressLevel)
 {
     if (pos.empty()) {
         std::cerr << T("错误: 参数不足，需要 <路径> (使用 -E -h 获取帮助)\n",
@@ -611,7 +615,7 @@ static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remov
             return 1;
         }
 
-        bool ok = encryptFile(tmpArchive, dst, password, remarks, true, err, progressCallback, verify, cipher);
+        bool ok = encryptFile(tmpArchive, dst, password, remarks, true, err, progressCallback, verify, cipher, compressLevel);
         fs::remove(tmpArchive);
 
         if (ok) {
@@ -631,7 +635,7 @@ static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remov
         // 普通文件
         std::string err;
         // 调用加密，传入进度条回调
-        if (encryptFile(path, dst, password, remarks, false, err, progressCallback, verify, cipher)) {
+        if (encryptFile(path, dst, password, remarks, false, err, progressCallback, verify, cipher, compressLevel)) {
             std::cout << T("[完成] ", "[Done] ") << path.string() << " -> " << dst.string() << "\n";
             if (remove_source) {
                 std::error_code rm_ec;
@@ -924,6 +928,7 @@ int main(int argc, char **argv)
     bool force = false, jsonOut = false, edit = false, remove_source = false;
     bool verify = false;
     CipherId cipher = CipherId::ChaCha20;
+    int compressLevel = 0;   // 0 = 不压缩
     bool hasRemarks = false, hasIp = false;
     std::string remarks, ip, outPath;
     std::vector<std::string> pos;
@@ -940,6 +945,23 @@ int main(int argc, char **argv)
         else if (a == "-f" || a == "--force") { force = true; }
         else if (a == "-r" || a == "--remove") { remove_source = true; }
         else if (a == "--verify") { verify = true; }
+        else if (a == "--compress" || a == "-z") {
+            // 可选 level：--compress 或 --compress=9 或 -z 9
+            int lv = 6;
+            if (i + 1 < argc) {
+                const char* nx = argv[i + 1];
+                if (nx[0] >= '1' && nx[0] <= '9' && nx[1] == '\0') { lv = nx[0] - '0'; i++; }
+            }
+            compressLevel = lv;
+        }
+        else if (a.rfind("--compress=", 0) == 0) {
+            int lv = std::atoi(a.c_str() + 11);
+            if (lv < 1 || lv > 9) {
+                std::cerr << T("错误: --compress 级别须在 1-9 之间\n", "Error: --compress level must be 1-9\n");
+                return 1;
+            }
+            compressLevel = lv;
+        }
         else if (a == "-c" || a == "--cipher") {
             if (i + 1 >= argc) {
                 std::cerr << T("错误: --cipher 缺少参数（可选 chacha20 / aes-256-ctr）\n",
@@ -984,7 +1006,7 @@ int main(int argc, char **argv)
 
     switch (op) {
         case 'W': return doWizard();
-        case 'E': return doEncrypt(pos, force, remove_source, outPath, verify, cipher);
+        case 'E': return doEncrypt(pos, force, remove_source, outPath, verify, cipher, compressLevel);
         case 'U': return doDecrypt(pos, force, outPath);
         case 'R': return doReadHead(pos, jsonOut);
         case 'M': return doModifyHead(pos, hasRemarks, remarks, hasIp, ip, edit);

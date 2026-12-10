@@ -412,6 +412,7 @@ async function doRead() {
       ['encrypted_at', j.encrypted_at],
       ['modified_at', j.modified_at],
       ['is_archive', j.is_archive ? '1' : '0'],
+      ['compressed', j.compression || '0'],
       ['cipher', j.cipher],
       ['kdf', j.kdf],
       ['kdf_iterations', header.iterations],

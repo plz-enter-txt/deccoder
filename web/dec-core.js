@@ -14,6 +14,7 @@ export const DEFAULT_ITERATIONS = 100000;
 
 export const FLAG_HEADER_ENCRYPTED = 0x01;
 export const FLAG_HAS_PASSWORD = 0x02;
+export const FLAG_COMPRESSED = 0x04;
 
 export const DecError = {
   Ok: 'Ok',
@@ -404,6 +405,141 @@ export function makeCipher(id, key, nonce, counter = 1) {
     : new ChaCha20(key, nonce, counter);
 }
 
+
+// ----------------------------------------------------- DEFLATE 解压 ------
+// 只实现解压（RFC 1951）。加密端压缩由 CLI 完成，网页端可能收到
+// 固定或动态 Huffman 块，三种块类型都要支持。
+const LEN_BASE = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,
+                  67,83,99,115,131,163,195,227,258];
+const LEN_EXTRA = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+const DIST_BASE = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,
+                   513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+const DIST_EXTRA = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+const CLEN_ORDER = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+
+function buildHuff(lengths, n) {
+  const counts = new Uint16Array(16);
+  for (let i = 0; i < n; i++) counts[lengths[i]]++;
+  counts[0] = 0;
+  const offs = new Uint16Array(16);
+  for (let i = 1; i < 15; i++) offs[i + 1] = offs[i] + counts[i];
+  const symbols = new Uint16Array(n);
+  for (let i = 0; i < n; i++) {
+    if (lengths[i]) symbols[offs[lengths[i]]++] = i;
+  }
+  return { counts, symbols };
+}
+
+export function inflateRawSync(data) {
+  let pos = 0;
+  let buf = 0;
+  let nbits = 0;
+
+  const need = (n) => {
+    while (nbits < n) {
+      if (pos >= data.length) throw new Error('DEFLATE 数据提前结束');
+      buf |= data[pos++] << nbits;
+      nbits += 8;
+    }
+  };
+  const get = (n) => {
+    need(n);
+    const v = buf & ((1 << n) - 1);
+    buf >>>= n;
+    nbits -= n;
+    return v;
+  };
+  const decodeSym = (h) => {
+    let code = 0, first = 0, index = 0;
+    for (let len = 1; len <= 15; len++) {
+      code |= get(1);
+      const count = h.counts[len];
+      if (code - count < first) return h.symbols[index + (code - first)];
+      index += count;
+      first += count;
+      first <<= 1;
+      code <<= 1;
+    }
+    throw new Error('DEFLATE 非法 Huffman 码');
+  };
+
+  const out = [];
+  let final = false;
+  while (!final) {
+    final = get(1) === 1;
+    const type = get(2);
+
+    if (type === 0) {
+      // stored：丢弃到字节边界
+      buf >>>= (nbits & 7);
+      nbits -= (nbits & 7);
+      const ln = get(16);
+      const nln = get(16);
+      if ((ln ^ 0xffff) !== nln) throw new Error('DEFLATE stored 块长度校验失败');
+      for (let i = 0; i < ln; i++) out.push(get(8));
+    } else if (type === 1 || type === 2) {
+      let lit, dist;
+      if (type === 1) {
+        const l = new Uint8Array(288);
+        for (let i = 0; i < 144; i++) l[i] = 8;
+        for (let i = 144; i < 256; i++) l[i] = 9;
+        for (let i = 256; i < 280; i++) l[i] = 7;
+        for (let i = 280; i < 288; i++) l[i] = 8;
+        lit = buildHuff(l, 288);
+        const d = new Uint8Array(30).fill(5);
+        dist = buildHuff(d, 30);
+      } else {
+        const hlit = get(5) + 257;
+        const hdist = get(5) + 1;
+        const hclen = get(4) + 4;
+        const cl = new Uint8Array(19);
+        for (let i = 0; i < hclen; i++) cl[CLEN_ORDER[i]] = get(3);
+        const clHuff = buildHuff(cl, 19);
+
+        const lengths = new Uint8Array(hlit + hdist);
+        let n = 0;
+        while (n < hlit + hdist) {
+          const sym = decodeSym(clHuff);
+          if (sym < 16) {
+            lengths[n++] = sym;
+          } else if (sym === 16) {
+            if (n === 0) throw new Error('DEFLATE 重复码无前值');
+            const rep = lengths[n - 1];
+            let cnt = 3 + get(2);
+            while (cnt-- && n < lengths.length) lengths[n++] = rep;
+          } else if (sym === 17) {
+            n += 3 + get(3);
+          } else {
+            n += 11 + get(7);
+          }
+        }
+        lit = buildHuff(lengths.subarray(0, hlit), hlit);
+        dist = buildHuff(lengths.subarray(hlit), hdist);
+      }
+
+      for (;;) {
+        const sym = decodeSym(lit);
+        if (sym < 256) {
+          out.push(sym);
+        } else if (sym === 256) {
+          break;
+        } else {
+          const lc = sym - 257;
+          const length = LEN_BASE[lc] + get(LEN_EXTRA[lc]);
+          const dc = decodeSym(dist);
+          const d = DIST_BASE[dc] + get(DIST_EXTRA[dc]);
+          const start = out.length - d;
+          if (start < 0) throw new Error('DEFLATE 距离越界');
+          for (let k = 0; k < length; k++) out.push(out[start + k]);
+        }
+      }
+    } else {
+      throw new Error('DEFLATE 非法块类型');
+    }
+  }
+  return new Uint8Array(out);
+}
+
 // ------------------------------------------------------------ Base64 -------
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -510,7 +646,12 @@ export function checkOf(key) {
 // ------------------------------------------------------------- 小工具 ------
 export function randomBytes(n) {
   const b = new Uint8Array(n);
-  crypto.getRandomValues(b);
+  // getRandomValues 单次最多 65536 字节，超出必须分块，
+  // 否则大文件路径会抛 QuotaExceededError。
+  const CHUNK = 65536;
+  for (let off = 0; off < n; off += CHUNK) {
+    crypto.getRandomValues(b.subarray(off, Math.min(off + CHUNK, n)));
+  }
   return b;
 }
 
@@ -574,6 +715,7 @@ export function readHeader(buf, password) {
   if (version > FORMAT_VERSION) fail(DecError.VersionTooNew);
 
   const flags = u8[6];
+  const compressed = (flags & FLAG_COMPRESSED) !== 0;
   // pre[7] 是正文算法编号；旧文件该字节恒为 0（= ChaCha20）
   const cipherId = u8[7];
   if (cipherId !== CIPHERS.ChaCha20 && cipherId !== CIPHERS.Aes256Ctr) {
@@ -614,6 +756,7 @@ export function readHeader(buf, password) {
     iterations,
     key,
     hasPassword,
+    compressed,
     bodyOffset: 16 + headerLen,
     cipherId,
     json,
@@ -644,7 +787,13 @@ export function decryptBody(buf, header, onProgress) {
     if (onProgress) onProgress(1);
   }
 
-  const plain = makeCipher(header.cipherId, bodyKey(header.key), bNonce, 1).xor(cipher);
+  let plain = makeCipher(header.cipherId, bodyKey(header.key), bNonce, 1).xor(cipher);
+
+  // 正文若压缩过，解密得到的仍是 DEFLATE 流，需要再解压。
+  // 没有这一步会把压缩流直接当成文件内容交给用户。
+  if (header.compressed) {
+    plain = inflateRawSync(plain);
+  }
   return plain;
 }
 
@@ -666,6 +815,8 @@ export function encryptBytes(plain, opts = {}) {
   const bodyNonce = randomBytes(12);
   const key = deriveKey(password, salt, iterations);
 
+  // 网页端只做解密压缩文件，不做压缩加密（压缩要把整个文件读进内存，
+  // 浏览器里对大文件不划算）。因此这里从不写 FLAG_COMPRESSED。
   const js = headerJson({
     format: FORMAT_VERSION,
     remarks,

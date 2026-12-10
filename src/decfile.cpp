@@ -1,4 +1,5 @@
 #include "decfile.h"
+#include "compress.h"
 #include "util.h"
 #include <fstream>
 #include <cstring>
@@ -9,9 +10,12 @@
 #ifdef _WIN32
 #include <io.h>
 #include <windows.h>
+#include <process.h>
+#define DECF_GETPID _getpid
 #else
 #include <fcntl.h>
 #include <unistd.h>
+#define DECF_GETPID getpid
 #endif
 
 namespace fs = std::filesystem;
@@ -165,6 +169,7 @@ namespace dec {
         f.read((char*)hb.data(), (std::streamsize)headerLen);
         if ((size_t)f.gcount() != headerLen) return DecError::NotDecFile;
 
+        out.compressed = (flags & kFlagCompressed) != 0;
         bool hasPwd = (flags & kFlagHasPassword) != 0;
         if (hasPwd && password.empty()) return DecError::NeedPassword;
         std::string pwd = hasPwd ? password : std::string();
@@ -411,10 +416,59 @@ namespace dec {
     bool encryptFile(const fs::path& src, const fs::path& dst,
                      const std::string& password, const std::string& remarks,
                      bool is_archive, std::string& err,
-                     ProgressCb progressCb, bool verifyAfterWrite, CipherId cipher) {
+                     ProgressCb progressCb, bool verifyAfterWrite, CipherId cipher,
+                     int compressLevel) {
         std::error_code ec;
         uintmax_t size = fs::file_size(src, ec);
         if (ec) { err = tr("无法读取源文件大小: ", "Cannot read source file size: ") + ec.message(); return false; }
+
+        // 压缩到临时文件，再对压缩结果加密。
+        // 不用内存缓冲是因为大文件会撑爆内存；临时文件走系统 temp 目录，
+        // 出错路径统一在下面 remove。
+        fs::path compTmp;
+        bool useCompressed = false;
+        if (compressLevel > 0) {
+            Bytes raw((size_t)size);
+            {
+                std::ifstream cf(src, std::ios::binary);
+                if (!cf) { err = tr("无法打开源文件", "Cannot open source file"); return false; }
+                cf.read((char*)raw.data(), (std::streamsize)size);
+                if ((uintmax_t)cf.gcount() != size) {
+                    err = tr("读取源文件不完整", "Reading the source file was incomplete");
+                    return false;
+                }
+            }
+            Bytes comp;
+            if (deflateRaw(raw.data(), raw.size(), comp, compressLevel) &&
+                comp.size() + 8 < raw.size()) {   // 压缩收益太小就不值得用
+                compTmp = fs::temp_directory_path() / (std::string("decfz-") +
+                          std::to_string((unsigned long long)DECF_GETPID()) + "-" +
+                          std::to_string((unsigned long long)size) + ".bin");
+                std::ofstream zf(compTmp, std::ios::binary);
+                if (zf) {
+                    zf.write((const char*)comp.data(), (std::streamsize)comp.size());
+                    zf.close();
+                    useCompressed = true;
+                }
+            }
+        }
+        // 后续统一从「实际要加密的源」读取
+        fs::path effSrc = useCompressed ? compTmp : src;
+        uintmax_t effSize = useCompressed ? fs::file_size(compTmp, ec) : size;
+        if (useCompressed && ec) {
+            fs::remove(compTmp, ec);
+            err = tr("无法读取压缩临时文件大小", "Cannot read the compressed temp file size");
+            return false;
+        }
+
+        // 保证任何提前返回都能清掉压缩临时文件
+        struct CompCleanup {
+            const fs::path& p;
+            bool active;
+            ~CompCleanup() {
+                if (active && !p.empty()) { std::error_code e2; fs::remove(p, e2); }
+            }
+        } compGuard{compTmp, useCompressed};
 
         Bytes  salt = randomBytes(kSaltLen);
         Nonce12 hNonce = randomNonce();
@@ -427,6 +481,10 @@ namespace dec {
         h.set("source_ip",     publicIp());
         h.set("original_name", src.filename().string());
         h.set("original_size", (long long)size);
+        if (useCompressed) {
+            h.set("stored_size", (long long)effSize);
+            h.set("compression", "deflate");
+        }
         h.set("original_mtime", fileTimeIso(src));
         h.set("encrypted_at",  nowIso());
         h.set("modified_at",   nowIso());
@@ -461,6 +519,7 @@ namespace dec {
 
         uint8_t flags = kFlagHeaderEncrypted;
         if (!password.empty()) flags |= kFlagHasPassword;
+        if (useCompressed) flags |= kFlagCompressed;
         uint8_t pre[16];
         buildPre(pre, flags, (uint32_t)hblock.size(), cipher);
 
@@ -477,7 +536,7 @@ namespace dec {
         std::unique_ptr<StreamCipher> bc =
             makeCipher(cipher, bodyKey(key), bn, 1);
 
-        std::ifstream in(src, std::ios::binary);
+        std::ifstream in(effSrc, std::ios::binary);
         if (!in) { out.close(); fs::remove(tmp); err = tr("无法打开源文件", "Cannot open source file"); return false; }
 
         std::vector<char> buf(64 * 1024);
@@ -492,7 +551,7 @@ namespace dec {
 
             // 进度回调
             processed += n;
-            if (progressCb) progressCb(ProgressPhase::Encrypt, processed, size);
+            if (progressCb) progressCb(ProgressPhase::Encrypt, processed, effSize);
         }
 
         Key32 mac = hmac.digest();
@@ -514,7 +573,9 @@ namespace dec {
         // （典型如某些 FUSE / 网络挂载点在覆盖大文件时发生的页级数据混合）。
         if (verifyAfterWrite) {
             std::string verr;
-            if (!verifyOutput(src, dst, password, verr)) {
+            // 比对对象是「正文解密后应当得到的内容」：
+            // 未压缩时就是源文件，压缩时则是压缩流临时文件。
+            if (!verifyOutput(effSrc, dst, password, verr)) {
                 // 产物不可信：删掉它，避免用户以为加密成功
                 std::error_code rmec;
                 fs::remove(dst, rmec);
@@ -608,6 +669,49 @@ namespace dec {
                          out.flush();
                          if (!out) { out.close(); fs::remove(tmp); return DecError::IoError; }
                          out.close();
+
+                         // 若正文是压缩过的，先把解出的密文还原成压缩流，
+                         // 再解压到最终目标，中间不落最终文件名。
+                         if (h.compressed) {
+                             Bytes comp;
+                             {
+                                 std::ifstream zf(tmp, std::ios::binary);
+                                 if (!zf) { fs::remove(tmp); return DecError::IoError; }
+                                 zf.seekg(0, std::ios::end);
+                                 uint64_t cz = (uint64_t)zf.tellg();
+                                 zf.seekg(0, std::ios::beg);
+                                 comp.resize((size_t)cz);
+                                 zf.read((char*)comp.data(), (std::streamsize)cz);
+                                 if ((uint64_t)zf.gcount() != cz) { fs::remove(tmp); return DecError::IoError; }
+                             }
+                             fs::remove(tmp);
+
+                             // 上限取 original_size；缺失则给个宽松上限防炸弹
+                             size_t limit = 0;
+                             long long osz = h.json.getInt("original_size", -1);
+                             if (osz > 0) limit = (size_t)osz + 1;
+
+                             Bytes plain;
+                             if (!inflateRaw(comp.data(), comp.size(), plain, limit)) {
+                                 return DecError::BadHeader;
+                             }
+
+                             fs::path p2 = dst;
+                             p2 += ".part";
+                             std::ofstream o2(p2, std::ios::binary);
+                             if (!o2) return DecError::IoError;
+                             o2.write((const char*)plain.data(), (std::streamsize)plain.size());
+                             o2.flush();
+                             if (!o2) { o2.close(); fs::remove(p2); return DecError::IoError; }
+                             o2.close();
+
+                             std::error_code e3;
+                             if (!durableRename(p2, dst, e3)) {
+                                 fs::remove(p2);
+                                 return DecError::IoError;
+                             }
+                             return DecError::Ok;
+                         }
 
                          std::error_code ec;
                          if (!durableRename(tmp, dst, ec)) {
