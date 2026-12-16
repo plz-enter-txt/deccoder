@@ -704,6 +704,63 @@ function headerJson(fields) {
   return '{\n' + lines.join(',\n') + '\n}';
 }
 
+
+/**
+ * 解压 CLI 压缩过的正文。
+ *
+ * 分块格式（2.4.0 起）：每块 = 16 字节头(原始长度8 + 压缩长度8, LE) + 该块 DEFLATE 流。
+ * 为兼容 2.4.0 之前实验版，本函数也支持「整体一个 DEFLATE 流」的老格式：
+ * 若数据不是分块格式，就整段按 DEFLATE 解。
+ */
+export function inflateCompressedSync(data) {
+  const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
+
+  // 判断是不是分块格式：至少要有一个完整块头，
+  // 且第一个块头的压缩长度必须落在文件范围内。
+  if (u8.length >= 16) {
+    const rawLen = readLE64(u8, 0);
+    const compLen = readLE64(u8, 8);
+    const plausible = rawLen > 0 && rawLen <= (64 << 20) &&
+                      compLen > 0 && compLen <= (64 << 20) &&
+                      (16 + compLen) <= u8.length;
+    if (plausible) {
+      // 用数组收集各块再一次性拼接：
+      // 逐字节 push 到一个大数组，140MB 就会因数组长度上限而抛 RangeError。
+      const chunks = [];
+      let off = 0;
+      let total = 0;
+      while (off + 16 <= u8.length) {
+        const rLen = readLE64(u8, off);
+        const cLen = readLE64(u8, off + 8);
+        off += 16;
+        if (rLen > (64 << 20) || cLen > (64 << 20) || (off + cLen) > u8.length) {
+          throw new Error('压缩块长度非法');
+        }
+        const raw = inflateRawSync(u8.subarray(off, off + cLen));
+        if (raw.length !== rLen) {
+          throw new Error('压缩块长度与实际不符');
+        }
+        total += raw.length;
+        chunks.push(raw);
+        off += cLen;
+      }
+      const merged = new Uint8Array(total);
+      let mo = 0;
+      for (const c of chunks) { merged.set(c, mo); mo += c.length; }
+      return merged;
+    }
+  }
+
+  // 老格式：整段一个 DEFLATE 流
+  return inflateRawSync(u8);
+}
+
+function readLE64(b, off) {
+  let v = 0;
+  for (let i = 7; i >= 0; i--) v = v * 256 + b[off + i];
+  return v;
+}
+
 // ============================================================ 读取头部 =====
 export function readHeader(buf, password) {
   const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
@@ -792,7 +849,7 @@ export function decryptBody(buf, header, onProgress) {
   // 正文若压缩过，解密得到的仍是 DEFLATE 流，需要再解压。
   // 没有这一步会把压缩流直接当成文件内容交给用户。
   if (header.compressed) {
-    plain = inflateRawSync(plain);
+    plain = inflateCompressedSync(plain);
   }
   return plain;
 }

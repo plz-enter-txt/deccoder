@@ -171,12 +171,15 @@ namespace dec {
                 init = true;
             }
             out.clear();
-            int buf = 0, bits = 0;
+            // 用 uint32_t 而不是 int：buf 每次左移 6 位，高位会一直累积。
+            // 用 int 会在移位超过 31 位时触发有符号溢出（UB），UBSan 能直接报出来。
+            uint32_t buf = 0;
+            int bits = 0;
             for (char ch : in) {
                 if (ch == '=' || ch == '\n' || ch == '\r' || ch == ' ') continue;
                 int v = rev[(unsigned char)ch];
                 if (v < 0) return false;
-                buf = (buf << 6) | v;
+                buf = (buf << 6) | (uint32_t)v;
                 bits += 6;
                 if (bits >= 8) { bits -= 8; out.push_back((uint8_t)((buf >> bits) & 0xFF)); }
             }

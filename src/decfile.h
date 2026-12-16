@@ -10,6 +10,9 @@ namespace dec {
     inline constexpr uint32_t kFormatVersion = 2;
     inline constexpr size_t   kMacLen = 32;
 
+    // KDF 迭代次数的上限。超过则回退到默认值，防止伪造头部放大读头耗时。
+    inline constexpr uint32_t kMaxKdfIterations = 1000000;
+
     inline constexpr uint8_t kFlagHeaderEncrypted = 0x01;
     inline constexpr uint8_t kFlagHasPassword     = 0x02;
     // 正文在加密前做过 DEFLATE 压缩。旧文件该位恒为 0，不影响兼容。

@@ -45,3 +45,14 @@ jobs:
       - name: Verify zip / rar / 7z export
         working-directory: web
         run: node tests/archive.mjs "$RUNNER_TEMP/archives"
+
+      - name: AES known-answer vectors
+        run: |
+          g++ -std=c++17 -O2 -Isrc tests/aes_vectors.cpp src/crypto.cpp -o "$RUNNER_TEMP/aes_vectors"
+          "$RUNNER_TEMP/aes_vectors"
+
+      - name: DEFLATE cross-validation (self / zlib / reverse)
+        run: tests/run_deflate_tests.sh
+
+      - name: Fuzz and hardening tests
+        run: tests/run_fuzz_tests.sh

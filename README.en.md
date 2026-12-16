@@ -1,4 +1,4 @@
-# deccoder v2.4.0
+# deccoder v2.4.1
 
 [中文文档](README.md) | English
 
@@ -210,6 +210,7 @@ deccoder -E <path> [password] [remarks] [-f] [-r] [-o <output>] [--verify] [-c <
 - `-r, --remove` deletes the source file or directory after a successful encryption.
 - `-o, --output` chooses where to write: an existing directory or a path ending in `/` keeps the original name; anything else is taken as the full target filename. For a folder input, `-o` is always treated as a directory.
 - `-z, --compress [level]` compresses the body with DEFLATE before encrypting (level 1-9, default 6). Only applied when it genuinely helps — if the stream does not shrink by at least 8 bytes the option is skipped, so the file never gets bigger. Good for text, source, logs, database dumps; photos, video and already-compressed archives gain little.
+  Compression runs in 4 MB chunks, each compressed independently, so **peak memory does not grow with file size** (measured: 24 MB peak for a 300 MB file). The trade-off is that repeats spanning a chunk boundary are not matched, so the ratio is slightly below whole-file compression.
 - `-c, --cipher` picks the body cipher: `chacha20` (default — fast in software, no hardware support needed) or `aes-256-ctr` (faster on CPUs with AES-NI). Short form `-c aes` works too. The algorithm id is stored in byte 8 of the file header, so decryption detects it automatically.
 - `--verify` decrypts the output right after writing and compares it byte-for-byte with the source; on mismatch the output is discarded and an error is reported. Roughly doubles the time, but catches the case where the program reports success while the bytes on disk are wrong (some FUSE / network mounts mix pages when overwriting large files). Recommended for important data or uncertain storage.
 

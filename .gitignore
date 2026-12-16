@@ -44,3 +44,7 @@ demo/
 probe*
 /deccoder.exe
 /deccoder
+
+# 临时测试产物
+.t_*
+/tmp/

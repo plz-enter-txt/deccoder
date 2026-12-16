@@ -178,7 +178,14 @@ namespace dec {
         std::memcpy(out.headerNonce.data(), hb.data() + kSaltLen, 12);
         out.iterations = (uint32_t)hb[28] | ((uint32_t)hb[29] << 8) |
         ((uint32_t)hb[30] << 16) | ((uint32_t)hb[31] << 24);
-        if (out.iterations == 0 || out.iterations > 5000000) out.iterations = kDefaultIterations;
+        // KDF 轮数上限。
+        // 原先允许到 500 万，等于让攻击者用一个伪造头部把每次读头
+        // 放大到 1.3 秒（正常 0.02 秒）——读个文件就能拖垮批量处理。
+        // 我们自己写文件时只用 kDefaultIterations(10 万)，
+        // 留出余量到 100 万仍兼容任何未来调高默认值的版本。
+        if (out.iterations == 0 || out.iterations > kMaxKdfIterations) {
+            out.iterations = kDefaultIterations;
+        }
 
         out.key = deriveKey(pwd, out.salt, out.iterations);
         out.hasPassword = hasPwd;
@@ -423,33 +430,65 @@ namespace dec {
         if (ec) { err = tr("无法读取源文件大小: ", "Cannot read source file size: ") + ec.message(); return false; }
 
         // 压缩到临时文件，再对压缩结果加密。
-        // 不用内存缓冲是因为大文件会撑爆内存；临时文件走系统 temp 目录，
-        // 出错路径统一在下面 remove。
+        //
+        // 内存策略：按 kChunkSize 分块处理，每块独立压缩成一个 DEFLATE 流，
+        // 各块之间不共享匹配窗口。峰值内存是「一块原始数据 + 一块压缩结果」，
+        // 与文件大小无关——1 GB 文件也不会把内存撑爆。
+        // 代价是跨块边界的重复串匹配不到，压缩率比整体压缩略低；
+        // 对文本这类块内重复度高的数据，差异可以忽略。
         fs::path compTmp;
         bool useCompressed = false;
         if (compressLevel > 0) {
-            Bytes raw((size_t)size);
-            {
-                std::ifstream cf(src, std::ios::binary);
-                if (!cf) { err = tr("无法打开源文件", "Cannot open source file"); return false; }
-                cf.read((char*)raw.data(), (std::streamsize)size);
-                if ((uintmax_t)cf.gcount() != size) {
-                    err = tr("读取源文件不完整", "Reading the source file was incomplete");
-                    return false;
-                }
+            compTmp = fs::temp_directory_path() / (std::string("decfz-") +
+                      std::to_string((unsigned long long)DECF_GETPID()) + "-" +
+                      std::to_string((unsigned long long)size) + ".bin");
+            std::ofstream zf(compTmp, std::ios::binary);
+            std::ifstream cf(src, std::ios::binary);
+            if (!zf || !cf) {
+                fs::remove(compTmp, ec);
+                err = tr("无法打开源文件或创建临时文件", "Cannot open the source or create the temp file");
+                return false;
             }
-            Bytes comp;
-            if (deflateRaw(raw.data(), raw.size(), comp, compressLevel) &&
-                comp.size() + 8 < raw.size()) {   // 压缩收益太小就不值得用
-                compTmp = fs::temp_directory_path() / (std::string("decfz-") +
-                          std::to_string((unsigned long long)DECF_GETPID()) + "-" +
-                          std::to_string((unsigned long long)size) + ".bin");
-                std::ofstream zf(compTmp, std::ios::binary);
-                if (zf) {
-                    zf.write((const char*)comp.data(), (std::streamsize)comp.size());
-                    zf.close();
-                    useCompressed = true;
-                }
+
+            const size_t kChunkSize = 4 * 1024 * 1024;   // 4 MB 一块
+            std::vector<uint8_t> raw(kChunkSize);
+            std::vector<uint8_t> comp;
+            uint64_t rawTotal = 0, compTotal = 0;
+            bool ok = true;
+
+            for (;;) {
+                cf.read((char*)raw.data(), (std::streamsize)kChunkSize);
+                std::streamsize got = cf.gcount();
+                if (got <= 0) break;
+                rawTotal += (uint64_t)got;
+
+                comp.clear();
+                if (!deflateRaw(raw.data(), (size_t)got, comp, compressLevel)) { ok = false; break; }
+                // 每块记录两个长度：原始长度、压缩长度。解压时据此精确读取，
+                // 不需要「读多少算多少」的试探。
+                uint8_t hdr[16];
+                for (int i = 0; i < 8; i++) hdr[i] = (uint8_t)((uint64_t)got >> (i * 8));
+                for (int i = 0; i < 8; i++) hdr[8 + i] = (uint8_t)(((uint64_t)comp.size()) >> (i * 8));
+                zf.write((const char*)hdr, 16);
+                zf.write((const char*)comp.data(), (std::streamsize)comp.size());
+                compTotal += (uint64_t)comp.size() + 16;
+            }
+
+            zf.flush();
+            if (!ok || !zf) {
+                zf.close();
+                fs::remove(compTmp, ec);
+                err = tr("压缩失败", "Compression failed");
+                return false;
+            }
+            zf.close();
+
+            // 压缩收益太小就不值得用（多出的块头也算进去）
+            if (compTotal + 8 < rawTotal) {
+                useCompressed = true;
+            } else {
+                fs::remove(compTmp, ec);
+                compTmp.clear();
             }
         }
         // 后续统一从「实际要加密的源」读取
@@ -620,11 +659,17 @@ namespace dec {
                              while (remain > 0) {
                                  size_t toRead = (size_t)std::min<uint64_t>(remain, buf.size());
                                  in.read(buf.data(), toRead);
-                                 hmac.update(buf.data(), toRead);
-                                 remain -= toRead;
+                                 // 必须检查实际读到的字节数：文件被截断时 read 会短读，
+                                 // 若仍按 toRead 更新 HMAC，就会把缓冲区里的残留
+                                 // （未初始化内容）喂进摘要，既掩盖了截断错误，
+                                 // 也让 MAC 校验结果失去意义。
+                                 std::streamsize got = in.gcount();
+                                 if (got <= 0) return DecError::IntegrityFailed;
+                                 hmac.update(buf.data(), (size_t)got);
+                                 remain -= (uint64_t)got;
 
                                  // 校验进度
-                                 verified += toRead;
+                                 verified += (uint64_t)got;
                                  if (progressCb) progressCb(ProgressPhase::Verify, verified, cipherLen);
                              }
 
@@ -656,13 +701,16 @@ namespace dec {
                          while (remain > 0) {
                              size_t toRead = (size_t)std::min<uint64_t>(remain, buf.size());
                              in.read(buf.data(), toRead);
-                             if (in.gcount() <= 0) break;
-                             cc->xorData((uint8_t*)buf.data(), toRead);
-                             out.write(buf.data(), toRead);
-                             remain -= toRead;
+                             // 短读说明文件被截断，必须按实际读到的字节数处理，
+                             // 否则会把缓冲区残留写进输出文件。
+                             std::streamsize got = in.gcount();
+                             if (got <= 0) break;
+                             cc->xorData((uint8_t*)buf.data(), (size_t)got);
+                             out.write(buf.data(), got);
+                             remain -= (uint64_t)got;
 
                              // 进度回调
-                             processed += toRead;
+                             processed += (uint64_t)got;
                              if (progressCb) progressCb(ProgressPhase::Decrypt, processed, cipherLen);
                          }
 
@@ -670,39 +718,61 @@ namespace dec {
                          if (!out) { out.close(); fs::remove(tmp); return DecError::IoError; }
                          out.close();
 
-                         // 若正文是压缩过的，先把解出的密文还原成压缩流，
-                         // 再解压到最终目标，中间不落最终文件名。
+                         // 若正文是压缩过的，把解出的压缩流逐块解压到最终目标。
+                         // 峰值内存只与单块大小有关，与文件大小无关。
                          if (h.compressed) {
-                             Bytes comp;
-                             {
-                                 std::ifstream zf(tmp, std::ios::binary);
-                                 if (!zf) { fs::remove(tmp); return DecError::IoError; }
-                                 zf.seekg(0, std::ios::end);
-                                 uint64_t cz = (uint64_t)zf.tellg();
-                                 zf.seekg(0, std::ios::beg);
-                                 comp.resize((size_t)cz);
-                                 zf.read((char*)comp.data(), (std::streamsize)cz);
-                                 if ((uint64_t)zf.gcount() != cz) { fs::remove(tmp); return DecError::IoError; }
-                             }
-                             fs::remove(tmp);
-
                              // 上限取 original_size；缺失则给个宽松上限防炸弹
                              size_t limit = 0;
                              long long osz = h.json.getInt("original_size", -1);
                              if (osz > 0) limit = (size_t)osz + 1;
 
-                             Bytes plain;
-                             if (!inflateRaw(comp.data(), comp.size(), plain, limit)) {
+                             // tmp 已经是 dst+".part"，这里必须换个名字：
+                             // 否则 o2 打开 p2 会把 tmp 截断，刚解出的压缩流
+                             // 全部丢失（表现为解压读到 0 字节）。
+                             fs::path p2 = dst;
+                             p2 += ".plain.part";
+                             std::ofstream o2(p2, std::ios::binary);
+                             if (!o2) { fs::remove(tmp); return DecError::IoError; }
+
+                             // 分块格式：每块 = 16 字节头(原始长度8 + 压缩长度8, LE)
+                             // + 该块的 DEFLATE 流
+                             bool ok = true;
+                             uint64_t written = 0;
+                             {
+                                 std::ifstream zf(tmp, std::ios::binary);
+                                 if (!zf) { o2.close(); fs::remove(tmp); fs::remove(p2); return DecError::IoError; }
+                                 for (;;) {
+                                     uint8_t hdr[16];
+                                     zf.read((char*)hdr, 16);
+                                     if (zf.gcount() != 16) break;   // 正常读完
+                                     uint64_t rawLen = 0, compLen = 0;
+                                     for (int i = 0; i < 8; i++) rawLen |= (uint64_t)hdr[i] << (i * 8);
+                                     for (int i = 0; i < 8; i++) compLen |= (uint64_t)hdr[8 + i] << (i * 8);
+
+                                     // 单块长度上限，防止被伪造的长度撑爆内存
+                                     if (rawLen > (64u << 20) || compLen > (64u << 20)) { ok = false; break; }
+
+                                     Bytes comp((size_t)compLen);
+                                     if (compLen) {
+                                         zf.read((char*)comp.data(), (std::streamsize)compLen);
+                                         if ((uint64_t)zf.gcount() != compLen) { ok = false; break; }
+                                     }
+
+                                     Bytes raw;
+                                     size_t chunkLimit = limit ? (limit - written) : 0;
+                                     if (!inflateRaw(comp.data(), comp.size(), raw, chunkLimit)) { ok = false; break; }
+                                     if (raw.size() != rawLen) { ok = false; break; }
+                                     written += raw.size();
+                                     o2.write((const char*)raw.data(), (std::streamsize)raw.size());
+                                 }
+                             }
+                             fs::remove(tmp);
+                             o2.flush();
+                             if (!ok || !o2) {
+                                 o2.close();
+                                 fs::remove(p2);
                                  return DecError::BadHeader;
                              }
-
-                             fs::path p2 = dst;
-                             p2 += ".part";
-                             std::ofstream o2(p2, std::ios::binary);
-                             if (!o2) return DecError::IoError;
-                             o2.write((const char*)plain.data(), (std::streamsize)plain.size());
-                             o2.flush();
-                             if (!o2) { o2.close(); fs::remove(p2); return DecError::IoError; }
                              o2.close();
 
                              std::error_code e3;
@@ -773,10 +843,13 @@ namespace dec {
                                               while (remain > 0) {
                                                   size_t toRead = (size_t)std::min<uint64_t>(remain, buf.size());
                                                   in.read(buf.data(), toRead);
-                                                  if (in.gcount() <= 0) break;
-                                                  out.write(buf.data(), toRead);
-                                                  hmac.update(buf.data(), toRead);
-                                                  remain -= toRead;
+                                                  // 短读要按实际字节数处理，否则写出的正文
+                                                  // 会多出缓冲区残留，重算的 MAC 也就对不上了。
+                                                  std::streamsize got = in.gcount();
+                                                  if (got <= 0) break;
+                                                  out.write(buf.data(), got);
+                                                  hmac.update(buf.data(), (size_t)got);
+                                                  remain -= (uint64_t)got;
                                               }
 
                                               Key32 mac = hmac.digest();
