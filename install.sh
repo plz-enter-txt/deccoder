@@ -128,6 +128,19 @@ else
     install -Dm755 "$BUILT" "$TARGET"
 fi
 
+# man page：装到用户目录时只能装到 ~/.local/share/man，
+# 而 man 默认不一定读这个路径，所以只在系统级安装时装。
+if [ -n "$SUDO" ] && [ -f "$SRC_DIR/deccoder.1" ]; then
+    if command -v mandoc >/dev/null 2>&1; then
+        mandoc -T lint "$SRC_DIR/deccoder.1" 2>/dev/null | gzip -9 > "$BUILD_DIR/deccoder.1.gz" \
+            && $SUDO install -Dm644 "$BUILD_DIR/deccoder.1.gz" /usr/share/man/man1/deccoder.1.gz \
+            && echo "已安装 man page: /usr/share/man/man1/deccoder.1.gz"
+    else
+        $SUDO install -Dm644 "$SRC_DIR/deccoder.1" /usr/share/man/man1/deccoder.1 \
+            && echo "已安装 man page: /usr/share/man/man1/deccoder.1"
+    fi
+fi
+
 rm -rf "$BUILD_DIR"
 
 echo

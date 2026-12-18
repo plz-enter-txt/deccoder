@@ -1,4 +1,4 @@
-# deccoder v2.4.1
+# deccoder v2.4.2
 
 [中文文档](README.md) | English
 
@@ -163,6 +163,17 @@ When building natively on Windows with MinGW or MSVC, drop the cross-compiler pr
 ```bash
 sudo cp build/deccoder /usr/local/bin/
 ```
+
+### man page
+
+The repository ships a `deccoder.1` page, which `cmake --install` places in
+`/usr/share/man/man1/`:
+
+```bash
+man deccoder
+```
+
+There is no man page on Windows; use `deccoder --help` there.
 
 ## Usage
 

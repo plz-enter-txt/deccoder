@@ -197,7 +197,7 @@ static std::string readLine(const std::string &prompt, bool hide = false)
     return buf;
 }
 
-static const char *kVersion = "2.4.1";
+static const char *kVersion = "2.4.2";
 static int doEncrypt(const std::vector<std::string> &pos, bool force, bool remove_source, const std::string &outPath = "", bool verify = false, CipherId cipher = CipherId::ChaCha20, int compressLevel = 0);
 static int doWizard();
 
@@ -340,7 +340,7 @@ static void printOpHelp(char op)
     {
         case 'E':
             if (use_zh) {
-                std::cout << "-E, --encryption  加密文件或整个文件夹（递归处理，自动跳过 .dec 文件）\n"
+                std::cout << "-E, --encryption  加密文件或整个文件夹（递归处理）\n"
                 "可用选项:\n"
                 "    -f, --force          覆盖已存在的 .dec 文件\n"
                 "    -r, --remove         加密成功后删除源文件/文件夹\n"
@@ -356,7 +356,7 @@ static void printOpHelp(char op)
                 "    <密码>   可选，加密密码\n"
                 "    <备注>   可选，写入加密头的备注文本\n";
             } else {
-                std::cout << "-E, --encryption  Encrypt a file or folder (recursive, skips .dec files)\n"
+                std::cout << "-E, --encryption  Encrypt a file or folder (recursive)\n"
                 "Options:\n"
                 "    -f, --force          Overwrite existing .dec files\n"
                 "    -r, --remove         Remove source file/folder after successful encryption\n"

@@ -1,0 +1,275 @@
+.\" Manual page for deccoder
+.TH DECCODER 1 "2026-12-18" "deccoder 2.4.2" "User Commands"
+.SH NAME
+deccoder \- encrypt and decrypt files with the DEC container format
+.SH SYNOPSIS
+.B deccoder
+.B \-E
+.RI [ options ]
+.IR path
+.RI [ password ]
+.RI [ remarks ]
+.br
+.B deccoder
+.B \-U
+.RI [ options ]
+.IR dec-file
+.RI [ password ]
+.br
+.B deccoder
+.B \-R
+.RI [ options ]
+.IR dec-file
+.RI [ password ]
+.br
+.B deccoder
+.B \-M
+.RI [ options ]
+.IR dec-file
+.RI [ password ]
+.br
+.B deccoder
+.B \-W
+.br
+.B deccoder
+.BR \-h | \-V
+.SH DESCRIPTION
+.B deccoder
+is a command line encryption tool. It reads a file or a directory tree and
+writes a
+.B .dec
+container whose header carries readable metadata (remarks, source IP, original
+name, timestamps) while the body is encrypted with a stream cipher and
+authenticated with HMAC-SHA256.
+.PP
+Every operation runs entirely on the local machine: no file contents are ever
+sent over the network. Bodies are processed in 64 KB chunks, so memory usage
+stays constant regardless of file size.
+.PP
+The container format is version 2. The 16-byte preamble holds the magic
+.RB \(dq DECF \(dq,
+the format version, a flags byte, the body cipher id, and the header length.
+The header block holds a 16-byte salt, a 12-byte nonce, the KDF iteration count
+and the ChaCha20-encrypted header JSON. The body follows, terminated by a
+32-byte HMAC-SHA256 tag covering the preamble, the header and the ciphertext.
+.SH OPTIONS
+The following options may be given with any operation.
+.TP
+.BR \-h ", " \-\-help
+Print a summary of the available operations, or the options of a single
+operation when combined with one of
+.BR \-E ", " \-U ", " \-R " or " \-M .
+.TP
+.BR \-V ", " \-\-version
+Print the version banner and exit.
+.PP
+Options for
+.B \-E
+(encryption):
+.TP
+.BR \-f ", " \-\-force
+Overwrite an existing
+.B .dec
+file. Without this option an existing target is reported as an error and nothing
+is written.
+.TP
+.BR \-r ", " \-\-remove
+Delete the source file or directory after a successful encryption.
+.TP
+.BR \-o ", " \-\-output " \fIpath\fR"
+Choose where the result is written. If
+.I path
+is an existing directory, or ends with a slash, the output is written inside
+that directory keeping the original file name. Otherwise
+.I path
+is taken as the full target file name and its parent directory is created if
+needed. When encrypting a directory,
+.B \-o
+always denotes an output directory.
+.TP
+.B \-\-verify
+After writing the output, decrypt it again and compare it byte for byte with
+the source. On any mismatch the output is deleted and an error is reported.
+This roughly doubles the time, but it catches storage that reports a
+successful write while the bytes on disk are wrong \(em a failure mode seen on
+some FUSE and network mounts. Recommended for important files or unfamiliar
+storage.
+.TP
+.BR \-c ", " \-\-cipher " \fIname\fR"
+Select the body cipher:
+.B chacha20
+(default) or
+.BR aes-256-ctr .
+Short forms such as
+.BR aes ,
+.B aes256
+or
+.B cc20
+are accepted. The chosen cipher is recorded in the file header, so decryption
+detects it automatically and never needs to be specified.
+.TP
+.BR \-z ", " \-\-compress " [\fIlevel\fR]"
+Compress the body with DEFLATE before encrypting it, where
+.I level
+is 1 to 9 and defaults to 6. Compression is skipped automatically when it
+would not shrink the data, so the result is never larger than the input.
+Compression runs in 4 MB chunks, each compressed independently, which keeps
+peak memory independent of the file size; the trade-off is that repeats
+spanning a chunk boundary are not matched.
+.PP
+Options for
+.B \-U
+(decryption):
+.TP
+.BR \-f ", " \-\-force
+Overwrite an existing target file or directory.
+.TP
+.BR \-o ", " \-\-output " \fIpath\fR"
+Write the result to
+.I path
+instead of the location derived from the header. The same directory-versus-
+file-name rule as for
+.B \-E
+applies.
+.PP
+Options for
+.B \-R
+(header inspection):
+.TP
+.B \-\-json
+Print the complete header as JSON instead of a human readable summary. Only the
+header is decrypted; the body is never touched.
+.PP
+Options for
+.B \-M
+(header rewrite):
+.TP
+.BI \-\-remarks " text"
+Set the remarks field directly.
+.TP
+.BR \-i ", " \-\-ip " \fIaddress\fR"
+Set the source IP field directly.
+.TP
+.BR \-e ", " \-\-edit
+Open the complete header JSON in
+.BR $VISUAL / $EDITOR
+(default
+.BR vi )
+for editing.
+.PP
+With none of the above options,
+.B \-M
+prompts interactively for new remarks.
+.SH OPERATIONS
+.TP
+.BR \-E ", " \-\-encryption
+Encrypt a file or a directory tree. A directory is packed into an archive and
+encrypted as a single
+.B .dec
+file; existing
+.B .dec
+files inside the tree are skipped. Both the password and the remarks are
+optional: an empty password means the file can be decrypted without one.
+.TP
+.BR \-U ", " \-\-D ", " \-\-decryption
+Decrypt a
+.B .dec
+file. The original name recorded in the header is restored by default. If the
+header marks the file as an archive the contents are unpacked into a
+directory. Decryption is refused when the HMAC tag does not match.
+.TP
+.BR \-R ", " \-\-readinghead
+Read and display the header of a
+.B .dec
+file without decrypting the body.
+.TP
+.BR \-M ", " \-\-modifyhead
+Rewrite the header of a
+.B .dec
+file. The ciphertext is copied verbatim and the whole-file HMAC is recomputed,
+so the file stays valid. The fields
+.BR format ", " original_name ", " original_size " and " body_nonce
+are protected: even if changed in the editor they are restored automatically,
+because altering them would make the body undecryptable.
+.TP
+.BR \-W ", " \-\-wizard
+Run an interactive wizard that asks for the path, the password, the remarks
+and the overwrite policy step by step.
+.SH FILES
+.TP
+.I /usr/local/bin/deccoder
+The installed program.
+.TP
+.I /usr/share/man/man1/deccoder.1.gz
+This manual page.
+.SH EXIT STATUS
+.B deccoder
+exits with 0 on success and 1 on failure. Failure messages distinguish the
+cause: the file is not a DEC container, the format version is newer than this
+program, a password is required or wrong, the header is damaged, the file was
+tampered with or truncated, the requested cipher is unknown, or a file could
+not be read or written.
+.SH EXAMPLES
+Encrypt a document with a password and a remark:
+.PP
+.RS
+.nf
+deccoder \-E report.docx "mypass" "quarterly report"
+.fi
+.RE
+.PP
+Encrypt a large directory tree into another disk, compressing first and
+verifying the result:
+.PP
+.RS
+.nf
+deccoder \-E ./photos \-o /mnt/backup/ \-z 9 \-\-verify
+.fi
+.RE
+.PP
+Decrypt to a chosen directory, overwriting anything in the way:
+.PP
+.RS
+.nf
+deccoder \-U ./photos.dec \-o ./restored/ \-f
+.fi
+.RE
+.PP
+Inspect the header of a file as JSON:
+.PP
+.RS
+.nf
+deccoder \-R ./photos.dec \-\-json
+.fi
+.RE
+.PP
+Change the remarks without touching the body:
+.PP
+.RS
+.nf
+deccoder \-M ./photos.dec \-\-remarks "archived"
+.fi
+.RE
+.SH SECURITY
+The key is derived from the password and a per-file random salt by an
+iterated SHA-256 chain with 100,000 rounds. The body is encrypted with
+ChaCha20 or AES-256-CTR under a key derived again from the header key, and
+authenticated with HMAC-SHA256 in encrypt-then-MAC order, so a file that was
+modified or truncated in transit is rejected rather than silently decrypted
+into garbage.
+.PP
+The header is encrypted too when a password is set. A password check value in
+the header distinguishes a wrong password from a damaged file.
+.PP
+Note that the encryption protects the contents, not the metadata that the
+header carries in the clear when no password is set.
+.SH SEE ALSO
+.BR gzip (1),
+.BR tar (1),
+.BR openssl (1)
+.PP
+Project home page:
+.UR https://github.com/plz-enter-txt/deccoder
+.UE
+.SH AUTHORS
+Written for the deccoder project.

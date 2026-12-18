@@ -3,6 +3,7 @@
 #include "util.h"
 #include <fstream>
 #include <cstring>
+#include <cctype>
 #include <vector>
 #include <algorithm>
 #include <iostream>
@@ -234,6 +235,15 @@ namespace dec {
                              uint64_t& processed, uint64_t total, ProgressCb& progressCb) {
         std::string relPath = fs::relative(p, base).string();
         std::replace(relPath.begin(), relPath.end(), '\\', '/');
+
+        // 跳过已经是 .dec 的文件：否则把目录加密一次之后再加密一次，
+        // 就会出现「.dec 的 .dec」，而且原来的密文也被卷进去了。
+        if (relPath.size() >= 4) {
+            std::string ext = relPath.substr(relPath.size() - 4);
+            std::transform(ext.begin(), ext.end(), ext.begin(),
+                           [](unsigned char c) { return (char)std::tolower(c); });
+            if (ext == ".dec") return;
+        }
 
         if (relPath != "." && !relPath.empty()) {
             if (fs::is_directory(p)) {

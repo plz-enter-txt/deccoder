@@ -56,3 +56,6 @@ jobs:
 
       - name: Fuzz and hardening tests
         run: tests/run_fuzz_tests.sh
+
+      - name: Validate man page
+        run: tests/run_manpage_tests.sh

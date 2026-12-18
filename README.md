@@ -1,4 +1,4 @@
-# deccoder v2.4.1
+# deccoder v2.4.2
 
 中文 | [English](README.en.md)
 
@@ -142,6 +142,15 @@ x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra \
 ### 安装到 PATH
 sudo cp build/deccoder /usr/local/bin/
  
+### man page
+仓库自带 `deccoder.1`，`cmake --install` 会一并装到 `/usr/share/man/man1/`：
+ 
+```bash
+man deccoder
+```
+ 
+Windows 没有 man page，用 `deccoder --help` 查看用法。
+
 ## 用法
 deccoder <操作> [...]
  
